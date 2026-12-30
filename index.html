@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A30 Label</title>
+<meta name="theme-color" content="#0f1720">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root { color-scheme: dark; --bg:#0f1720; --card:#18222e; --line:#26333f; --txt:#e8eef5; --dim:#93a4b5; --acc:#2b8cff; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; padding-bottom:24px; }
+  header { position:sticky; top:0; z-index:5; display:flex; gap:8px; align-items:center; padding:10px 12px;
+           background:#0f1720f2; backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  h1 { font-size:17px; margin:0; flex:0 0 auto; }
+  .pill { margin-left:auto; font-size:12px; padding:4px 9px; border-radius:999px; background:#22303d; color:var(--dim); white-space:nowrap; }
+  .pill.ok { background:#123a22; color:#7de2a0; }
+  button { font:inherit; color:var(--txt); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:9px 12px; }
+  button:active { transform:scale(.98); }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+  button.danger { border-color:#5b2230; color:#ff9db0; }
+  button:disabled { opacity:.5; }
+  main { padding:10px 12px; display:flex; flex-direction:column; gap:10px; }
+  #stage { overflow-x:auto; overflow-y:hidden; background:#0b1218; border:1px solid var(--line); border-radius:12px; padding:10px; }
+  #view { display:block; image-rendering:pixelated; background:#fff; border-radius:4px; touch-action:none; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .bar label { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--dim); }
+  select, input[type=number], input[type=text], textarea {
+    font:inherit; color:var(--txt); background:var(--card); border:1px solid var(--line);
+    border-radius:9px; padding:7px 9px; min-width:0;
+  }
+  input[type=number] { width:74px; }
+  input.mini { width:64px; }
+  textarea { width:100%; resize:vertical; }
+  input[type=range] { flex:1 1 120px; min-width:110px; accent-color:var(--acc); }
+  #panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:9px; }
+  .field { display:flex; flex-direction:column; gap:5px; font-size:13px; color:var(--dim); }
+  .rowline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--dim); }
+  .tog { width:40px; padding:8px 0; text-align:center; }
+  .tog.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .hint { margin:0; color:var(--dim); font-size:13px; }
+  #progressWrap { height:5px; background:#111a22; border-radius:99px; overflow:hidden; }
+  #progress { height:100%; width:0%; background:var(--acc); transition:width .15s linear; }
+  details { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:8px 10px; }
+  summary { cursor:pointer; font-size:13px; color:var(--dim); }
+  pre#log { margin:8px 0 0; font:12px/1.35 ui-monospace,monospace; color:#8fa3b5; max-height:180px; overflow:auto; white-space:pre-wrap; }
+  .lenread { font-size:12px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>A30 Label</h1>
+  <span id="conn" class="pill">not connected</span>
+  <button id="btnConnect">Connect</button>
+</header>
+
+<main>
+  <div id="stage"><canvas id="view"></canvas></div>
+  <div class="lenread" id="lenRead"></div>
+
+  <div class="bar">
+    <label>Tape
+      <select id="tape">
+        <option value="12">12 mm</option>
+        <option value="15">15 mm</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="autolen" checked> Auto length</label>
+    <label>Length <input type="number" id="len" min="10" max="300" value="40"> mm</label>
+    <label>Density
+      <select id="density">
+        <option value="1">1 light</option>
+        <option value="2">2</option>
+        <option value="3" selected>3</option>
+        <option value="4">4 dark</option>
+      </select>
+    </label>
+    <label>Copies <input type="number" id="copies" min="1" max="20" value="1"></label>
+    <label><input type="checkbox" id="flip"> Flip 180&deg;</label>
+  </div>
+
+  <div class="bar">
+    <button data-add="text">+ Text</button>
+    <button data-add="qr">+ QR</button>
+    <button data-add="bar">+ Barcode</button>
+    <button data-add="box">+ Box</button>
+    <button data-add="line">+ Line</button>
+  </div>
+
+  <div id="panel"></div>
+
+  <div class="bar">
+    <button id="btnPrint" class="primary">Print</button>
+    <button id="btnTest">Test label</button>
+    <button id="btnSave">Save</button>
+    <button id="btnLoad">Load</button>
+    <button id="btnClear">New</button>
+  </div>
+  <div id="progressWrap"><div id="progress"></div></div>
+
+  <details>
+    <summary>Printer log</summary>
+    <pre id="log"></pre>
+  </details>
+</main>
+
+<script src="wire.js"></script>
+<script src="qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
