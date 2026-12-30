@@ -61,11 +61,59 @@ const state = {
   density: 3,
   copies: 1,
   flip180: false,
+  bg: 0,                     // 0 = white label (black ink), 1 = black label (white ink)
+  serialStart: 1,
+  serialStep: 1,
+  batch: '',                 // one label per line, {item} is replaced by each line
   elements: [],
   selected: null,
   zoom: 4,
   zoomMode: 'fit',           // 'fit' = show the whole label, or a fixed number
 };
+
+/* what the current print/render pass is filling in for {n}, {item}, {date}... */
+let printCtx = { index: 0, item: '' };
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
+function dateText(offsetDays) {
+  const d = new Date();
+  d.setDate(d.getDate() + (offsetDays || 0));
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+
+/* Resolve {n} {item} {date} {date+30} {time} inside a text string. */
+function resolveTokens(str) {
+  const s = String(str == null ? '' : str);
+  if (s.indexOf('{') < 0) return s;
+  return s
+    .replace(/\{n\}/gi, String(state.serialStart + printCtx.index * state.serialStep))
+    .replace(/\{item\}/gi, printCtx.item || '')
+    .replace(/\{date\s*([+-])\s*(\d+)\}/gi, (m, sign, days) => dateText(sign === '-' ? -(+days) : +days))
+    .replace(/\{date\}/gi, dateText(0))
+    .replace(/\{time\}/gi, (() => { const d = new Date(); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); })());
+}
+
+function elementText(el) { return resolveTokens(el.text || ''); }
+
+function batchLines() {
+  return String(state.batch || '').split('\n').map(s => s.trim()).filter(s => s.length > 0);
+}
+
+/* How many labels one Print press makes, and what fills {n} / {item} for each. */
+function printJobs() {
+  const lines = batchLines();
+  const jobs = [];
+  const copies = clamp(Math.round(state.copies) || 1, 1, 20);
+  if (lines.length) {
+    lines.forEach((line, li) => {
+      for (let c = 0; c < copies; c++) jobs.push({ index: jobs.length, item: line });
+    });
+  } else {
+    for (let c = 0; c < copies; c++) jobs.push({ index: c, item: '' });
+  }
+  return jobs;
+}
 
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
 
@@ -161,7 +209,7 @@ function imgFor(el) {
 /* 1-bit the picture at exact dot size. Photo mode dithers, logo mode just cuts. */
 function imgBitmap(el, img) {
   const w = Math.max(4, Math.round(el.w)), h = Math.max(4, Math.round(el.h));
-  const key = [w, h, el.mode, el.cutoff].join('|');
+  const key = [w, h, el.mode, el.cutoff, el.ink ? 1 : 0].join('|');
   if (el._bmp && el._bmpKey === key) return el._bmp;
 
   const c = document.createElement('canvas');
@@ -210,6 +258,12 @@ function imgBitmap(el, img) {
       const v = buf[p] < 128 ? 0 : 255;
       out.data[p * 4] = out.data[p * 4 + 1] = out.data[p * 4 + 2] = v;
       out.data[p * 4 + 3] = 255;
+    }
+  }
+  if (el.ink) {                                 // inverted picture (white on black)
+    for (let p = 0; p < out.data.length; p += 4) {
+      const v = 255 - out.data[p];
+      out.data[p] = out.data[p + 1] = out.data[p + 2] = v;
     }
   }
   const shell = document.createElement('canvas');
@@ -305,6 +359,48 @@ function fontFor(el) {
   return `${el.italic ? 'italic ' : ''}${el.bold ? 'bold ' : ''}${el.size}px ${fontCss(el.font)}`;
 }
 
+/* letter spacing, when the browser supports it on canvas */
+function applySpacing(ctx, el) {
+  ctx.letterSpacing = (el.spacing ? el.spacing : 0) + 'px';
+}
+
+function platePad(el) { return el.platePad == null ? 5 : el.platePad; }
+
+/* colour of the element's own ink: normal = contrast with the label background */
+function inkColor(el) { return (state.bg ^ (el.ink ? 1 : 0)) ? '#fff' : '#000'; }
+function paperColor(el) { return (state.bg ^ (el.ink ? 1 : 0)) ? '#000' : '#fff'; }
+
+/* text along an arc: bend > 0 arches up, bend < 0 dips down */
+function drawArcText(ctx, text, el, x0, y0, colour) {
+  const chars = Array.from(text);
+  const widths = chars.map(c => ctx.measureText(c).width);
+  const total = widths.reduce((a2, b2) => a2 + b2, 0) || 1;
+  const theta = (Math.abs(el.bend) / 100) * Math.PI;             // 100 -> half circle
+  const R = Math.max(14, total / Math.max(0.25, theta));
+  const s = el.bend > 0 ? 1 : -1;
+  const baseY = y0 + (el.plate ? platePad(el) : 0) + el.size * 0.82;
+  const centerX = x0 + (el.plate ? platePad(el) : 0) + total / 2;
+  const centerY = baseY + s * R;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = colour;
+  let acc = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const w = widths[i];
+    const ang = (acc + w / 2 - total / 2) / R;
+    acc += w;
+    const px = centerX + R * Math.sin(ang);
+    const py = centerY - s * R * Math.cos(ang);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(s * ang);
+    ctx.fillText(chars[i], 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 /* Measure every element and update its w/h so hit tests and auto length work. */
 /* horizontal gap between repeated copies of the same text */
 function repeatGap(el) {
@@ -355,7 +451,7 @@ function inkHeightOf(ctx, el, lines) {
 
 /* Font size that makes the tallest line fill targetH dots of tape. */
 function fitSizeFor(ctx, el, targetH) {
-  const lines = String(el.text || ' ').split('\n');
+  const lines = elementText(el).split('\n');
   const per = targetH / Math.max(1, lines.length);
   const saved = el.size;
   el.size = 100;
@@ -391,7 +487,8 @@ function measure(ctx, el) {
       el.size = fitSizeFor(ctx, el, Math.max(8, tapeDots() - 2 * fitPad));
     }
     ctx.font = fontFor(el);
-    const lines = String(el.text || '').split('\n');
+    applySpacing(ctx, el);
+    const lines = elementText(el).split('\n');
     let w = 0;
     for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
     const sw = Math.ceil(w);
@@ -410,11 +507,14 @@ function measure(ctx, el) {
       el.w = lay.n > 1 ? lay.n * sw + (lay.n - 1) * lay.gap : sw;
       el._n = lay.n; el._gap = lay.gap;
     }
+    if (el.plate) el.w = Math.ceil(el.w + 2 * platePad(el));
     if (el.fitHeight) {
       el.h = Math.ceil(lines.length * (tapeDots() - 2 * fitPad) / Math.max(1, lines.length));
     } else {
       el.h = Math.ceil(lines.length * el.size * 1.18);
     }
+    if (el.plate) el.h = Math.ceil(el.h + 2 * platePad(el));
+    if (el.bend && Math.abs(el.bend) > 4) el.h = Math.ceil(el.h * 1.7);
   } else if (el.type === 'qr') {
     el.w = el.size; el.h = el.size;
   } else if (el.type === 'bar') {
@@ -431,57 +531,92 @@ function drawElement(ctx, el) {
   ctx.translate(el.x + el.w / 2, el.y + el.h / 2);
   ctx.rotate((el.rot || 0) * Math.PI / 180);
   const x0 = -el.w / 2, y0 = -el.h / 2;
-  ctx.fillStyle = '#000';
-  ctx.strokeStyle = '#000';
+  ctx.fillStyle = inkColor(el);
+  ctx.strokeStyle = inkColor(el);
 
   if (el.type === 'text') {
+    const colour = inkColor(el);
+    const paper = paperColor(el);
     ctx.font = fontFor(el);
+    applySpacing(ctx, el);
     ctx.textBaseline = 'top';
-    const lines = String(el.text || '').split('\n');
+    const lines = elementText(el).split('\n');
     let lh = el.size * 1.18;
 
-    if (el.fitHeight) {                            // ink exactly fills the ribbon
+    if (el.plate) {                        // a coloured plate with contrast text
+      const pad = platePad(el);
+      const rr = Math.min(el.radius || 0, Math.min(el.w, el.h) / 2);
+      ctx.fillStyle = colour;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x0, y0, el.w, el.h, rr);
+      else ctx.rect(x0, y0, el.w, el.h);
+      ctx.fill();
+      ctx.fillStyle = paper;
+      ctx.strokeStyle = paper;
+    } else {
+      ctx.fillStyle = colour;
+      ctx.strokeStyle = colour;
+    }
+
+    const ox = el.plate ? platePad(el) : 0;
+    const oy = el.plate ? platePad(el) : 0;
+    const bx = x0 + ox, by = y0 + oy;      // top-left of the text area
+
+    const paint = (line, lx, ly) => {
+      if (el.outline) {
+        ctx.lineWidth = el.outline;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(line, lx, ly);
+      }
+      ctx.fillText(line, lx, ly);
+    };
+
+    if (el.bend && Math.abs(el.bend) > 4 && lines.length === 1) {
+      drawArcText(ctx, lines[0], el, bx, by, ctx.fillStyle);
+      ctx.restore();
+      return;
+    }
+
+    if (el.fitHeight) {                    // ink exactly fills the ribbon
       const pad = el.pad == null ? 3 : el.pad;
       const per = (tapeDots() - 2 * pad) / Math.max(1, lines.length);
       lh = per;
       ctx.textBaseline = 'alphabetic';
+      const inks = lines.map(l => inkBounds(l || ' ', ctx.font) || { top: 0, left: 0, right: el.size });
+      const inkW = Math.max(1, ...inks.map(b2 => b2.right - b2.left));
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i] || ' ';
-        const b = inkBounds(line, ctx.font) || { top: 0, bottom: el.size, left: 0, right: el.size };
-        const inkTop = y0 + pad + i * per;
-        let lx = x0;
-        if (!el.stretch) {
-          if (el.align === 'center') lx = x0 + (el.w - ctx.measureText(line).width) / 2;
-          else if (el.align === 'right') lx = x0 + (el.w - ctx.measureText(line).width);
-        }
+        const b = inks[i];
+        const inkTop = by + pad + i * per;
         if (el.stretch) {
-          const inks = lines.map(l => inkBounds(l || ' ', ctx.font) || { left: 0, right: el.size });
-          const inkW = Math.max(1, ...inks.map(b2 => b2.right - b2.left));
-          const sx = el.w / inkW;
+          const sx = (el.w - 2 * ox) / inkW;
           ctx.save();
-          ctx.translate(x0 - b.left * sx, inkTop - b.top);
+          ctx.translate(bx - b.left * sx, inkTop - b.top);
           ctx.scale(sx, 1);
-          ctx.fillText(line, 0, 0);
+          paint(line, 0, 0);
           ctx.restore();
         } else {
-          ctx.fillText(line, Math.round(lx), Math.round(inkTop - b.top));
+          let lx = bx;
+          if (el.align === 'center') lx = bx + ((el.w - 2 * ox) - ctx.measureText(line).width) / 2;
+          else if (el.align === 'right') lx = bx + ((el.w - 2 * ox) - ctx.measureText(line).width);
+          paint(line, Math.round(lx), Math.round(inkTop - b.top));
         }
       }
       ctx.restore();
       return;
     }
 
-    if (el.stretch && (el._sw || 0) > 0) {         // stretch sideways to the Length box
+    if (el.stretch && (el._sw || 0) > 0) { // stretch sideways to the Length box
       const bounds = lines.map(l => inkBounds(l || ' ', ctx.font) || { top: 0, left: 0, right: el.size });
       const inkW = Math.max(1, ...bounds.map(b => b.right - b.left));
-      const sx = el.w / inkW;
+      const sx = (el.w - 2 * ox) / inkW;
       ctx.textBaseline = 'alphabetic';
       for (let i = 0; i < lines.length; i++) {
         const b = bounds[i];
         ctx.save();
-        ctx.translate(x0 - b.left * sx, y0 + i * lh - b.top);
+        ctx.translate(bx - b.left * sx, by + i * lh - b.top);
         ctx.scale(sx, 1);
-        ctx.fillText(lines[i] || ' ', 0, 0);
+        paint(lines[i] || ' ', 0, 0);
         ctx.restore();
       }
       ctx.restore();
@@ -494,7 +629,7 @@ function drawElement(ctx, el) {
       const n = el._n || repeatCount(el, sw, ctx.canvas ? ctx.canvas.width : el.x + sw);
       for (let k = 0; k < n; k++) {
         for (let i = 0; i < lines.length; i++) {
-          ctx.fillText(lines[i], Math.round(x0 + k * (sw + g)), Math.round(y0 + i * lh));
+          paint(lines[i], Math.round(bx + k * (sw + g)), Math.round(by + i * lh));
         }
       }
       ctx.restore();
@@ -503,10 +638,11 @@ function drawElement(ctx, el) {
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      let lx = x0;
-      if (el.align === 'center') lx = x0 + (el.w - ctx.measureText(line).width) / 2;
-      else if (el.align === 'right') lx = x0 + (el.w - ctx.measureText(line).width);
-      ctx.fillText(line, Math.round(lx), Math.round(y0 + i * lh));
+      let lx = bx;
+      const areaW = el.w - 2 * ox;
+      if (el.align === 'center') lx = bx + (areaW - ctx.measureText(line).width) / 2;
+      else if (el.align === 'right') lx = bx + (areaW - ctx.measureText(line).width);
+      paint(line, Math.round(lx), Math.round(by + i * lh));
     }
   } else if (el.type === 'qr') {
     const qr = qrcode(0, 'M');
@@ -533,9 +669,27 @@ function drawElement(ctx, el) {
       ctx.drawImage(bmp, x0, y0, el.w, el.h);
     }
   } else if (el.type === 'box') {
-    ctx.lineWidth = el.lw;
-    const h = el.lw / 2;
-    ctx.strokeRect(x0 + h, y0 + h, el.w - el.lw, el.h - el.lw);
+    const lw = el.lw || 2;
+    const style = el.style || 'solid';
+    const rr = Math.min(el.radius || 0, Math.min(el.w, el.h) / 2);
+    ctx.lineWidth = lw;
+    if (style === 'dashed') ctx.setLineDash([Math.max(2, lw * 3), Math.max(2, lw * 2)]);
+    else if (style === 'dotted') ctx.setLineDash([1, Math.max(2, lw * 2)]);
+    const strokeOnce = (inset) => {
+      const w2 = el.w - inset, h2 = el.h - inset;
+      if (w2 <= 0 || h2 <= 0) return;
+      ctx.beginPath();
+      if (rr > 0 && ctx.roundRect) ctx.roundRect(x0 + inset / 2, y0 + inset / 2, w2, h2, Math.max(0, rr - inset / 2));
+      else ctx.rect(x0 + inset / 2, y0 + inset / 2, w2, h2);
+      ctx.stroke();
+    };
+    if (style === 'double') {
+      strokeOnce(lw);
+      strokeOnce(Math.max(lw * 3, 6));
+    } else {
+      strokeOnce(lw);
+    }
+    ctx.setLineDash([]);
   } else if (el.type === 'line') {
     ctx.fillRect(x0, y0, el.w, el.h);
   }
@@ -559,7 +713,7 @@ function ensureDotCanvas(W, H) {
     dotCtx = dotCanvas.getContext('2d', { willReadFrequently: true });
   }
   dotCanvas.width = W; dotCanvas.height = H;
-  dotCtx.fillStyle = '#fff';
+  dotCtx.fillStyle = state.bg ? '#000' : '#fff';
   dotCtx.fillRect(0, 0, W, H);
   dotCtx.imageSmoothingEnabled = false;
 }
@@ -760,6 +914,39 @@ function renderPanel() {
     repWrap.appendChild(repLbl); repWrap.appendChild(repNum); repWrap.appendChild(fillLbl);
     p.appendChild(repWrap);
 
+    const styleWrap = document.createElement('div');
+    styleWrap.className = 'rowline';
+    styleWrap.appendChild(mkTog('Plate behind', !!el.plate,
+      'Draw a solid plate behind the words with the opposite colour',
+      () => { el.plate = !el.plate; renderPanel(); render(); }));
+    styleWrap.appendChild(mkTog('Curve', !!(el.bend && Math.abs(el.bend) > 4),
+      'Bend the line of text into an arc',
+      () => { el.bend = (el.bend && Math.abs(el.bend) > 4) ? 0 : 45; renderPanel(); render(); }));
+    p.appendChild(styleWrap);
+
+    const outR = document.createElement('input');
+    outR.type = 'range'; outR.min = 0; outR.max = 4; outR.step = 1; outR.value = el.outline || 0;
+    outR.addEventListener('input', () => { el.outline = +outR.value; render(); });
+    p.appendChild(field('Thicker strokes (' + (el.outline || 0) + ')', outR));
+
+    const spR = document.createElement('input');
+    spR.type = 'range'; spR.min = -2; spR.max = 14; spR.step = 1; spR.value = el.spacing || 0;
+    spR.addEventListener('input', () => { el.spacing = +spR.value; render(); });
+    p.appendChild(field('Letter spacing (' + (el.spacing || 0) + ')', spR));
+
+    if (el.bend && Math.abs(el.bend) > 4) {
+      const bR = document.createElement('input');
+      bR.type = 'range'; bR.min = -100; bR.max = 100; bR.step = 5; bR.value = el.bend;
+      bR.addEventListener('input', () => { el.bend = +bR.value; render(); });
+      p.appendChild(field('Curve amount (' + el.bend + ')', bR));
+
+      const padR = document.createElement('input');
+      padR.type = 'range'; padR.min = 0; padR.max = 14; padR.step = 1;
+      padR.value = el.pad == null ? 3 : el.pad;
+      padR.addEventListener('input', () => { el.pad = +padR.value; render(); });
+      p.appendChild(field('Margin from the edge (' + (el.pad == null ? 3 : el.pad) + ')', padR));
+    }
+
     const emoWrap = document.createElement('div');
     emoWrap.className = 'rowline emoji';
     for (const e of EMOJI) {
@@ -835,7 +1022,39 @@ function renderPanel() {
     lw.type = 'range'; lw.min = 1; lw.max = 6; lw.value = el.lw;
     lw.addEventListener('input', () => { el.lw = +lw.value; render(); });
     p.appendChild(field('Border thickness', lw));
+
+    const st = document.createElement('select');
+    for (const o of [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted'],
+                     ['double', 'Double'], ['rounded', 'Rounded corners']]) {
+      const op = document.createElement('option');
+      op.value = o[0]; op.textContent = o[1];
+      if ((el.style || 'solid') === o[0]) op.selected = true;
+      st.appendChild(op);
+    }
+    st.addEventListener('change', () => {
+      el.style = st.value;
+      if (el.style === 'rounded' && !el.radius) el.radius = 12;
+      render();
+    });
+    p.appendChild(field('Border style', st));
+
+    if (el.style === 'rounded' || el.radius) {
+      const rd = document.createElement('input');
+      rd.type = 'range'; rd.min = 2; rd.max = 40; rd.value = el.radius || 12;
+      rd.addEventListener('input', () => { el.radius = +rd.value; render(); });
+      p.appendChild(field('Corner roundness (' + (el.radius || 12) + ')', rd));
+    }
   }
+
+  const inkRow = document.createElement('div');
+  inkRow.className = 'rowline';
+  const inkBtn = document.createElement('button');
+  inkBtn.className = 'tog wide' + (el.ink ? ' on' : '');
+  inkBtn.textContent = el.ink ? 'Colour: reversed' : 'Colour: normal';
+  inkBtn.title = 'Swap this item between dark-on-light and light-on-dark';
+  inkBtn.onclick = () => { el.ink = el.ink ? 0 : 1; el._bmp = null; renderPanel(); render(); };
+  inkRow.appendChild(inkBtn);
+  p.appendChild(inkRow);
 
   const row = document.createElement('div');
   row.className = 'rowline';
@@ -1009,11 +1228,14 @@ async function printLabel() {
   const btn = $('#btnPrint');
   btn.disabled = true;
   try {
-    for (let i = 1; i <= state.copies; i++) {
-      log(`Printing copy ${i} of ${state.copies}...`);
+    const jobs = printJobs();
+    for (let i = 0; i < jobs.length; i++) {
+      printCtx = jobs[i];
+      log(`Printing label ${i + 1} of ${jobs.length}` + (jobs[i].item ? ` (${jobs[i].item})` : '') + '...');
       await printOnce();
-      if (i < state.copies) await sleep(600);
+      if (i < jobs.length - 1) await sleep(600);
     }
+    printCtx = { index: 0, item: '' };
   } catch (e) {
     log('Print failed: ' + e.message);
     alert('Print failed: ' + e.message);
@@ -1030,7 +1252,9 @@ function saveLabel() {
   const all = JSON.parse(localStorage.getItem('a30_labels') || '{}');
   all[name] = {
     tapeMm: state.tapeMm, autoLength: state.autoLength, lengthMm: state.lengthMm,
-    density: state.density, flip180: state.flip180, elements: state.elements,
+    density: state.density, flip180: state.flip180, bg: state.bg,
+    serialStart: state.serialStart, serialStep: state.serialStep, batch: state.batch,
+    elements: state.elements,
   };
   localStorage.setItem('a30_labels', JSON.stringify(all));
   log('Saved as "' + name + '".');
@@ -1046,9 +1270,90 @@ function loadLabel() {
   const l = all[pick];
   if (!l) { alert('No label called ' + name); return; }
   state.tapeMm = l.tapeMm; state.autoLength = l.autoLength; state.lengthMm = l.lengthMm;
-  state.density = l.density; state.flip180 = !!l.flip180; state.elements = l.elements; state.selected = null;
+  state.density = l.density; state.flip180 = !!l.flip180; state.bg = l.bg ? 1 : 0;
+  state.serialStart = l.serialStart == null ? 1 : l.serialStart;
+  state.serialStep = l.serialStep == null ? 1 : l.serialStep;
+  state.batch = l.batch || '';
+  state.elements = l.elements; state.selected = null;
   syncControls(); renderPanel(); render();
   log('Loaded "' + pick + '".');
+}
+
+/* ---------------------------------------------------------------- templates */
+function tplBase() {
+  state.elements = [];
+  state.selected = null;
+  state.autoLength = true;
+  state.batch = '';
+  state.bg = 0;
+  state.serialStart = 1; state.serialStep = 1;
+}
+
+const TEMPLATES = [
+  { name: 'Party ribbon - fill the length', apply() {
+    tplBase();
+    state.autoLength = false; state.lengthMm = 60;
+    state.elements.push({ id: newId(), type: 'text', text: '\u{1F942} CHEERS \u{1F37E} ', x: 0, y: 0,
+      w: 0, h: 0, size: 20, bold: false, italic: false, align: 'left', rot: 0,
+      font: 'greatvibes', fitHeight: true, repeat: 1, repeatFill: true });
+  } },
+  { name: 'Gift tag - name and date', apply() {
+    tplBase();
+    state.elements.push({ id: newId(), type: 'text', text: 'To: {item}', x: 12, y: 8, w: 0, h: 0,
+      size: 40, bold: false, italic: false, align: 'left', rot: 0, font: 'caveat' });
+    state.elements.push({ id: newId(), type: 'text', text: '{date}', x: 12, y: 56, w: 0, h: 0,
+      size: 22, bold: false, italic: false, align: 'left', rot: 0, font: 'mono' });
+  } },
+  { name: 'Spice jar - rounded frame', apply() {
+    tplBase();
+    state.autoLength = false; state.lengthMm = 40;
+    state.elements.push({ id: newId(), type: 'box', x: 4, y: 4, w: 312, h: 88, lw: 2,
+      style: 'rounded', radius: 14, rot: 0 });
+    state.elements.push({ id: newId(), type: 'text', text: 'PAPRIKA\n{date+180}', x: 0, y: 0, w: 0, h: 0,
+      size: 20, bold: true, italic: false, align: 'center', rot: 0, font: 'bebas',
+      fitHeight: true, pad: 12 });
+  } },
+  { name: 'Cable tag - reversed text', apply() {
+    tplBase();
+    state.elements.push({ id: newId(), type: 'text', text: ' LAN 4 ', x: 10, y: 18, w: 0, h: 0,
+      size: 46, bold: true, italic: false, align: 'left', rot: 0, font: 'mono', plate: true });
+  } },
+  { name: 'Price tag - barcode', apply() {
+    tplBase();
+    state.elements.push({ id: newId(), type: 'text', text: '$4.99', x: 12, y: 8, w: 0, h: 0,
+      size: 48, bold: true, italic: false, align: 'left', rot: 0, font: 'anton' });
+    state.elements.push({ id: newId(), type: 'bar', data: '012345678905', x: 190, y: 12,
+      w: 0, h: 72, mod: 2, rot: 0 });
+  } },
+  { name: 'Best before label', apply() {
+    tplBase();
+    state.elements.push({ id: newId(), type: 'text', text: '{item}', x: 12, y: 6, w: 0, h: 0,
+      size: 34, bold: false, italic: false, align: 'left', rot: 0, font: 'sans' });
+    state.elements.push({ id: newId(), type: 'text', text: 'Best before {date+60}', x: 12, y: 52,
+      w: 0, h: 0, size: 24, bold: false, italic: false, align: 'left', rot: 0, font: 'mono' });
+  } },
+  { name: 'Address label', apply() {
+    tplBase();
+    state.autoLength = false; state.lengthMm = 70;
+    state.elements.push({ id: newId(), type: 'text',
+      text: 'JON SHAFT\n39A Lippincott St E\nToronto ON', x: 6, y: 0, w: 0, h: 0, size: 20,
+      bold: false, italic: false, align: 'left', rot: 0, font: 'sans', fitHeight: true, pad: 6 });
+  } },
+  { name: 'Folder spine - sideways', apply() {
+    tplBase();
+    state.elements.push({ id: newId(), type: 'text', text: 'TAXES 2026', x: 20, y: 12, w: 0, h: 0,
+      size: 44, bold: true, italic: false, align: 'left', rot: 90, font: 'bebas' });
+  } },
+];
+
+function applyTemplate(i) {
+  const tpl = TEMPLATES[i];
+  if (!tpl) return;
+  tpl.apply();
+  syncControls();
+  renderPanel();
+  setZoom('fit');
+  log('Template: ' + tpl.name);
 }
 
 /* ---------------------------------------------------------------- zoom */
@@ -1104,6 +1409,20 @@ function wireInstall() {
 /* ---------------------------------------------------------------- wiring */
 function syncControls() {
   $('#tape').value = String(state.tapeMm);
+  if ($('#bgSel')) $('#bgSel').value = String(state.bg);
+  if ($('#serStart')) $('#serStart').value = String(state.serialStart);
+  if ($('#serStep')) $('#serStep').value = String(state.serialStep);
+  if ($('#batch') && document.activeElement !== $('#batch')) $('#batch').value = state.batch;
+  const tsel = $('#templSel');
+  if (tsel) {
+    TEMPLATES.forEach((tpl, i) => {
+      const o = document.createElement('option');
+      o.value = String(i); o.textContent = tpl.name;
+      tsel.appendChild(o);
+    });
+    tsel.onchange = () => { applyTemplate(+tsel.value); };
+  }
+
   const fontAll = $('#fontAll');
   if (fontAll) {
     const sel = state.elements.find(e => e.id === state.selected && e.type === 'text');
@@ -1157,6 +1476,16 @@ function boot() {
   $('#zoomIn').onclick = () => zoomStep(1);
   $('#zoomFit').onclick = () => setZoom('fit');
   $('#zoomLabel').onclick = () => setZoom('fit');
+  const tsel = $('#templSel');
+  if (tsel) {
+    TEMPLATES.forEach((tpl, i) => {
+      const o = document.createElement('option');
+      o.value = String(i); o.textContent = tpl.name;
+      tsel.appendChild(o);
+    });
+    tsel.onchange = () => { applyTemplate(+tsel.value); };
+  }
+
   const fontAll = $('#fontAll');
   if (fontAll) {
     for (const f of FONTS) {
@@ -1175,6 +1504,11 @@ function boot() {
   }
 
   $('#tape').onchange = (e) => { state.tapeMm = +e.target.value; renderPanel(); render(); };
+
+  $('#bgSel').onchange = (e) => { state.bg = +e.target.value; render(); };
+  $('#serStart').onchange = (e) => { state.serialStart = Math.round(+e.target.value || 0); render(); };
+  $('#serStep').onchange = (e) => { state.serialStep = Math.round(+e.target.value || 1); render(); };
+  $('#batch').oninput = (e) => { state.batch = e.target.value; render(); };
   $('#len').oninput = (e) => { state.lengthMm = clamp(+e.target.value || 10, 10, 300); render(); };
   $('#autolen').onchange = (e) => { state.autoLength = e.target.checked; $('#len').disabled = state.autoLength; render(); };
   $('#density').onchange = (e) => { state.density = +e.target.value; };

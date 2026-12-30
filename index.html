@@ -82,6 +82,7 @@
       </select>
     </label>
     <label>Font <select id="fontAll"></select></label>
+    <label>Template <select id="templSel"><option value="">choose...</option></select></label>
     <label><input type="checkbox" id="autolen" checked> Auto length</label>
     <label>Length <input type="number" id="len" min="10" max="300" value="40"> mm</label>
     <label>Density
@@ -94,6 +95,12 @@
     </label>
     <label>Copies <input type="number" id="copies" min="1" max="20" value="1"></label>
     <label><input type="checkbox" id="flip"> Flip 180&deg;</label>
+    <label>Label
+      <select id="bgSel">
+        <option value="0">white</option>
+        <option value="1">black</option>
+      </select>
+    </label>
   </div>
 
   <div class="bar">
@@ -119,6 +126,20 @@
   <div id="progressWrap"><div id="progress"></div></div>
   <p class="hint">To use it like an app: Chrome menu (three dots) &gt; Add to Home screen. It then
      opens full screen from your home screen and works with no signal.</p>
+
+  <details>
+    <summary>Batch list, numbers and dates</summary>
+    <p class="hint">Type any of these into a text box and the app fills them in:
+       <b>{n}</b> the number (start and step below), <b>{item}</b> the line from the list,
+       <b>{date}</b> today, <b>{date+30}</b> 30 days from today, <b>{time}</b> the clock.</p>
+    <div class="bar">
+      <label>Number start <input type="number" id="serStart" value="1"></label>
+      <label>Step <input type="number" id="serStep" value="1"></label>
+    </div>
+    <p class="hint">Batch list: one label per line. Every line prints as its own label with
+       {item} swapped in for that line.</p>
+    <textarea id="batch" rows="4" placeholder="Coffee&#10;Tea&#10;Sugar"></textarea>
+  </details>
 
   <details>
     <summary>Printer log</summary>
