@@ -598,6 +598,40 @@ function loadLabel() {
   log('Loaded "' + pick + '".');
 }
 
+/* ---------------------------------------------------------------- install */
+let deferredInstall = null;
+
+function wireInstall() {
+  const btn = $('#btnInstall');
+  if (!btn) return;
+  const standalone = window.matchMedia('(display-mode: standalone)').matches ||
+                     window.navigator.standalone === true;
+  if (standalone) { btn.hidden = true; return; }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstall = e;
+    btn.hidden = false;
+  });
+
+  btn.onclick = async () => {
+    if (deferredInstall) {
+      deferredInstall.prompt();
+      const choice = await deferredInstall.userChoice.catch(() => null);
+      log('Install prompt: ' + (choice ? choice.outcome : 'dismissed'));
+      deferredInstall = null;
+      btn.hidden = true;
+    } else {
+      alert('To install: tap the Chrome menu (three dots) then "Add to Home screen".');
+    }
+  };
+
+  window.addEventListener('appinstalled', () => {
+    btn.hidden = true;
+    log('Installed to the home screen.');
+  });
+}
+
 /* ---------------------------------------------------------------- wiring */
 function syncControls() {
   $('#tape').value = String(state.tapeMm);
@@ -648,6 +682,8 @@ function boot() {
   $('#flip').onchange = (e) => { state.flip180 = e.target.checked; };
 
   window.addEventListener('resize', () => render());
+
+  wireInstall();
 
   addText('Hello');
   syncControls();
