@@ -6,6 +6,7 @@
 <title>A30 Label</title>
 <meta name="theme-color" content="#0f1720">
 <link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="fonts.css">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
@@ -23,6 +24,9 @@
   button.danger { border-color:#5b2230; color:#ff9db0; }
   button:disabled { opacity:.5; }
   main { padding:10px 12px; display:flex; flex-direction:column; gap:10px; }
+  .zoombar { display:flex; gap:8px; align-items:center; }
+  .zoombar button { padding:7px 12px; }
+  .zoombar .pill { margin-left:0; }
   #stage { overflow-x:auto; overflow-y:hidden; background:#0b1218; border:1px solid var(--line); border-radius:12px; padding:10px; }
   #view { display:block; image-rendering:pixelated; background:#fff; border-radius:4px; touch-action:none; }
   .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
@@ -40,6 +44,8 @@
   .rowline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--dim); }
   .tog { width:40px; padding:8px 0; text-align:center; }
   .tog.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .emoji { gap:4px; max-height:104px; overflow-y:auto; }
+  .emo { width:36px; padding:5px 0; font-size:18px; line-height:1; }
   .hint { margin:0; color:var(--dim); font-size:13px; }
   #progressWrap { height:5px; background:#111a22; border-radius:99px; overflow:hidden; }
   #progress { height:100%; width:0%; background:var(--acc); transition:width .15s linear; }
@@ -57,6 +63,12 @@
 </header>
 
 <main>
+  <div class="zoombar">
+    <button id="zoomOut" aria-label="Zoom out">&minus;</button>
+    <button id="zoomFit">Fit</button>
+    <button id="zoomIn" aria-label="Zoom in">+</button>
+    <span id="zoomLabel" class="pill">100%</span>
+  </div>
   <div id="stage"><canvas id="view"></canvas></div>
   <div class="lenread" id="lenRead"></div>
 
@@ -87,6 +99,8 @@
     <button data-add="bar">+ Barcode</button>
     <button data-add="box">+ Box</button>
     <button data-add="line">+ Line</button>
+    <button data-add="img">+ Picture</button>
+    <input type="file" id="imgFile" accept="image/*" hidden>
   </div>
 
   <div id="panel"></div>

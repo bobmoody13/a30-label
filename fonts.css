@@ -1,0 +1,11 @@
+/* Open-source fonts vendored locally (SIL Open Font License) - no CDN at runtime */
+@font-face{font-family:'Anton';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/anton.woff2') format('woff2');}
+@font-face{font-family:'Bebas Neue';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/bebas-neue.woff2') format('woff2');}
+@font-face{font-family:'Caveat';font-style:normal;font-weight:400 700;font-display:swap;src:url('fonts/caveat.woff2') format('woff2');}
+@font-face{font-family:'Dancing Script';font-style:normal;font-weight:400 700;font-display:swap;src:url('fonts/dancing-script.woff2') format('woff2');}
+@font-face{font-family:'Great Vibes';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/great-vibes.woff2') format('woff2');}
+@font-face{font-family:'Lobster';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/lobster.woff2') format('woff2');}
+@font-face{font-family:'Pacifico';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/pacifico.woff2') format('woff2');}
+@font-face{font-family:'Playfair Display';font-style:normal;font-weight:400 700;font-display:swap;src:url('fonts/playfair-display.woff2') format('woff2');}
+@font-face{font-family:'Righteous';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/righteous.woff2') format('woff2');}
+@font-face{font-family:'Satisfy';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/satisfy.woff2') format('woff2');}

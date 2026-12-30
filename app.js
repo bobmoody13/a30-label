@@ -4,6 +4,41 @@
 'use strict';
 
 const DOTS_PER_MM = 8;                    // 203 dpi
+
+/* Fonts vendored in fonts/ (SIL Open Font License), no CDN at runtime. */
+const FONTS = [
+  { key: 'mono',       label: 'Mono (default)',        css: 'ui-monospace, "Roboto Mono", monospace', plain: true },
+  { key: 'sans',       label: 'Sans',                  css: 'system-ui, Roboto, sans-serif', plain: true },
+  { key: 'caveat',     label: 'Caveat (handwriting)',  css: '"Caveat"' },
+  { key: 'pacifico',   label: 'Pacifico (script)',     css: '"Pacifico"' },
+  { key: 'greatvibes', label: 'Great Vibes (fancy)',   css: '"Great Vibes"' },
+  { key: 'dancing',    label: 'Dancing Script',        css: '"Dancing Script"' },
+  { key: 'satisfy',    label: 'Satisfy',               css: '"Satisfy"' },
+  { key: 'lobster',    label: 'Lobster',               css: '"Lobster"' },
+  { key: 'righteous',  label: 'Righteous',             css: '"Righteous"' },
+  { key: 'anton',      label: 'Anton (tall caps)',     css: '"Anton"' },
+  { key: 'bebas',      label: 'Bebas Neue (caps)',     css: '"Bebas Neue"' },
+  { key: 'playfair',   label: 'Playfair (serif)',      css: '"Playfair Display"' },
+];
+
+function fontCss(key) {
+  const f = FONTS.find(x => x.key === key) || FONTS[0];
+  return f.css;
+}
+
+/* a web font must be loaded before the canvas can measure it */
+function ensureFont(key) {
+  const f = FONTS.find(x => x.key === key);
+  if (!f || f.plain) return;
+  if (document.fonts && document.fonts.load) {
+    document.fonts.load(`40px ${f.css}`).then(() => render()).catch(() => {});
+  }
+}
+
+const EMOJI = ['\u{1F600}','\u{1F60A}','\u{1F60D}','\u{1F618}','\u{1F602}','\u{1F60E}','\u{1F970}','\u{1F929}',
+  '\u2764\uFE0F','\u2B50','\u2728','\u{1F525}','\u{1F389}','\u{1F381}','\u{1F382}','\u2615','\u{1F355}',
+  '\u{1F34E}','\u{1F96B}','\u{1F36A}','\u{1F9FA}','\u{1F4E6}','\u{1F3F7}\uFE0F','\u2705','\u26A0\uFE0F',
+  '\u{1F4A7}','\u{1F33F}','\u{1F338}','\u{1F41E}','\u{1F43E}','\u{1F431}','\u{1F436}','\u{1F697}']
 const TAPE_BYTES = { 12: 12, 15: 15 };    // print head width in bytes (96 / 120 dots)
 
 /* ---------------------------------------------------------------- state */
@@ -17,7 +52,10 @@ const state = {
   elements: [],
   selected: null,
   zoom: 4,
+  zoomMode: 'fit',           // 'fit' = show the whole label, or a fixed number
 };
+
+const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
 
 let dotCanvas, dotCtx;     // exact dot-resolution render target
 let viewCanvas, viewCtx;   // on-screen, scaled
@@ -72,7 +110,7 @@ function addText(text) {
   state.elements.push({
     id: newId(), type: 'text', text: text || 'Label text',
     x: nextX(), y: Math.round((H - size * 1.2) / 2), w: 0, h: 0,
-    size, bold: false, italic: false, align: 'left', rot: 0,
+    size, bold: false, italic: false, align: 'left', rot: 0, font: 'mono',
   });
   select(state.elements[state.elements.length - 1].id);
 }
@@ -94,6 +132,102 @@ function addBarcode() {
     x: nextX(), y: 10, w: 0, h: Math.round(H * 0.6), mod: 2, rot: 0,
   });
   select(state.elements[state.elements.length - 1].id);
+}
+
+/* ---------------------------------------------------------------- pictures */
+function imgFor(el) {
+  if (el._img && el._imgReady) return el._img;
+  if (!el._img && el.src) {
+    const im = new Image();
+    im.onload = () => { el._imgReady = true; el._bmp = null; render(); };
+    im.src = el.src;
+    el._img = im;
+  }
+  return null;
+}
+
+/* 1-bit the picture at exact dot size. Photo mode dithers, logo mode just cuts. */
+function imgBitmap(el, img) {
+  const w = Math.max(4, Math.round(el.w)), h = Math.max(4, Math.round(el.h));
+  const key = [w, h, el.mode, el.cutoff].join('|');
+  if (el._bmp && el._bmpKey === key) return el._bmp;
+
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(img, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h);
+  const gray = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < d.data.length; i += 4, p++) {
+    const a = d.data[i + 3] / 255;
+    const r = d.data[i] * a + 255 * (1 - a);
+    const gg = d.data[i + 1] * a + 255 * (1 - a);
+    const bb = d.data[i + 2] * a + 255 * (1 - a);
+    gray[p] = 0.299 * r + 0.587 * gg + 0.114 * bb;
+  }
+
+  const cutoff = el.cutoff == null ? 128 : el.cutoff;
+  const out = g.createImageData(w, h);
+  if (el.mode === 'logo') {
+    for (let p = 0; p < gray.length; p++) {
+      const v = gray[p] < cutoff ? 0 : 255;
+      out.data[p * 4] = out.data[p * 4 + 1] = out.data[p * 4 + 2] = v;
+      out.data[p * 4 + 3] = 255;
+    }
+  } else {
+    // Floyd-Steinberg
+    const buf = Float32Array.from(gray);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        const old = buf[i];
+        const nw = old < cutoff ? 0 : 255;
+        buf[i] = nw;
+        const err = old - nw;
+        if (x + 1 < w) buf[i + 1] += err * 7 / 16;
+        if (y + 1 < h) {
+          if (x > 0) buf[i + w - 1] += err * 3 / 16;
+          buf[i + w] += err * 5 / 16;
+          if (x + 1 < w) buf[i + w + 1] += err * 1 / 16;
+        }
+      }
+    }
+    for (let p = 0; p < buf.length; p++) {
+      const v = buf[p] < 128 ? 0 : 255;
+      out.data[p * 4] = out.data[p * 4 + 1] = out.data[p * 4 + 2] = v;
+      out.data[p * 4 + 3] = 255;
+    }
+  }
+  const shell = document.createElement('canvas');
+  shell.width = w; shell.height = h;
+  shell.getContext('2d').putImageData(out, 0, 0);
+  el._bmp = shell; el._bmpKey = key;
+  return shell;
+}
+
+function addImageFromFile(file) {
+  if (!file) return;
+  const fr = new FileReader();
+  fr.onload = () => {
+    const src = String(fr.result);
+    const probe = new Image();
+    probe.onload = () => {
+      const H = tapeDots();
+      const h = Math.min(H - 8, 240);
+      const ratio = probe.width / Math.max(1, probe.height);
+      state.elements.push({
+        id: newId(), type: 'img', src, x: nextX(), y: Math.round((H - h) / 2),
+        w: Math.max(8, Math.round(h * ratio)), h, mode: 'photo', cutoff: 128, rot: 0,
+      });
+      const el = state.elements[state.elements.length - 1];
+      el._img = probe; el._imgReady = true;
+      select(el.id);
+    };
+    probe.src = src;
+  };
+  fr.readAsDataURL(file);
 }
 
 function addBox() {
@@ -156,7 +290,7 @@ function code128Modules(text) {
 
 /* ---------------------------------------------------------------- drawing */
 function fontFor(el) {
-  return `${el.italic ? 'italic ' : ''}${el.bold ? 'bold ' : ''}${el.size}px ui-monospace, "Roboto Mono", monospace`;
+  return `${el.italic ? 'italic ' : ''}${el.bold ? 'bold ' : ''}${el.size}px ${fontCss(el.font)}`;
 }
 
 /* Measure every element and update its w/h so hit tests and auto length work. */
@@ -173,6 +307,9 @@ function measure(ctx, el) {
   } else if (el.type === 'bar') {
     const bits = code128Modules(String(el.data || ''));
     el.w = bits.length * el.mod;
+  } else if (el.type === 'img') {
+    el.w = Math.max(4, Math.round(el.w));
+    el.h = Math.max(4, Math.round(el.h));
   }
 }
 
@@ -212,6 +349,13 @@ function drawElement(ctx, el) {
     const bits = code128Modules(String(el.data || ''));
     for (let i = 0; i < bits.length; i++) {
       if (bits[i] === '1') ctx.fillRect(x0 + i * el.mod, y0, el.mod, el.h);
+    }
+  } else if (el.type === 'img') {
+    const im = imgFor(el);
+    if (im) {
+      const bmp = imgBitmap(el, im);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(bmp, x0, y0, el.w, el.h);
     }
   } else if (el.type === 'box') {
     ctx.lineWidth = el.lw;
@@ -264,11 +408,17 @@ function render() {
   const { ink } = buildInk();
 
   const wrap = $('#stage');
-  const avail = Math.max(180, wrap.clientWidth - 24);
-  state.zoom = clamp(Math.floor(avail / W) || 1, 1, 8);
+  const avail = Math.max(120, wrap.clientWidth - 24);
+  const fitZoom = clamp(avail / W, 0.25, 8);
+  state.zoom = state.zoomMode === 'fit' ? fitZoom : clamp(state.zoomMode, 0.25, 8);
+  const zoomLabel = $('#zoomLabel');
+  if (zoomLabel) {
+    zoomLabel.textContent = Math.round(state.zoom * 100) + '%' +
+      (state.zoomMode === 'fit' ? ' (fit)' : '');
+  }
 
-  viewCanvas.width = W * state.zoom;
-  viewCanvas.height = H * state.zoom;
+  viewCanvas.width = Math.max(1, Math.round(W * state.zoom));
+  viewCanvas.height = Math.max(1, Math.round(H * state.zoom));
   viewCtx.imageSmoothingEnabled = false;
   viewCtx.fillStyle = '#fff';
   viewCtx.fillRect(0, 0, viewCanvas.width, viewCanvas.height);
@@ -324,6 +474,21 @@ function renderPanel() {
     ta.addEventListener('input', () => { el.text = ta.value; render(); });
     p.appendChild(field('Text', ta));
 
+    const fsel = document.createElement('select');
+    for (const f of FONTS) {
+      const o = document.createElement('option');
+      o.value = f.key; o.textContent = f.label;
+      if ((el.font || 'mono') === f.key) o.selected = true;
+      fsel.appendChild(o);
+    }
+    fsel.addEventListener('change', () => {
+      el.font = fsel.value;
+      el._bmp = null;
+      ensureFont(el.font);
+      render();
+    });
+    p.appendChild(field('Font', fsel));
+
     const sizeRow = document.createElement('div');
     sizeRow.className = 'rowline';
     const rng = document.createElement('input');
@@ -352,6 +517,52 @@ function renderPanel() {
       toggles.appendChild(ab);
     }
     p.appendChild(toggles);
+
+    const emoWrap = document.createElement('div');
+    emoWrap.className = 'rowline emoji';
+    for (const e of EMOJI) {
+      const eb = document.createElement('button');
+      eb.type = 'button';
+      eb.className = 'emo';
+      eb.textContent = e;
+      eb.onclick = () => {
+        el.text = (el.text || '') + e;
+        ta.value = el.text;
+        render();
+      };
+      emoWrap.appendChild(eb);
+    }
+    p.appendChild(emoWrap);
+  } else if (el.type === 'img') {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Picture at ' + Math.round(el.w) + ' x ' + Math.round(el.h) + ' dots';
+    p.appendChild(hint);
+
+    const wid = document.createElement('input');
+    wid.type = 'range'; wid.min = 8; wid.max = 640; wid.value = Math.round(el.w);
+    wid.addEventListener('input', () => {
+      const ratio = el.h / Math.max(1, el.w);
+      el.w = +wid.value;
+      el.h = Math.max(4, Math.round(el.w * ratio));
+      render();
+    });
+    p.appendChild(field('Width', wid));
+
+    const mode = document.createElement('select');
+    for (const m of [['photo', 'Photo (dithered)'], ['logo', 'Logo / line art (cut clean)']]) {
+      const o = document.createElement('option');
+      o.value = m[0]; o.textContent = m[1];
+      if ((el.mode || 'photo') === m[0]) o.selected = true;
+      mode.appendChild(o);
+    }
+    mode.addEventListener('change', () => { el.mode = mode.value; render(); });
+    p.appendChild(field('Style', mode));
+
+    const cut = document.createElement('input');
+    cut.type = 'range'; cut.min = 40; cut.max = 220; cut.value = el.cutoff == null ? 128 : el.cutoff;
+    cut.addEventListener('input', () => { el.cutoff = +cut.value; render(); });
+    p.appendChild(field('Light / dark', cut));
   } else if (el.type === 'qr') {
     const inp = document.createElement('input');
     inp.type = 'text'; inp.value = el.data;
@@ -598,6 +809,22 @@ function loadLabel() {
   log('Loaded "' + pick + '".');
 }
 
+/* ---------------------------------------------------------------- zoom */
+function setZoom(mode) {
+  state.zoomMode = mode === 'fit' ? 'fit' : clamp(mode, 0.25, 8);
+  render();
+}
+
+function zoomStep(dir) {
+  const cur = state.zoom;
+  let idx = 0;
+  if (dir > 0) { idx = ZOOM_STEPS.findIndex(z => z > cur + 0.001); if (idx < 0) idx = ZOOM_STEPS.length - 1; }
+  else {
+    for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) { if (ZOOM_STEPS[i] < cur - 0.001) { idx = i; break; } }
+  }
+  setZoom(ZOOM_STEPS[idx]);
+}
+
 /* ---------------------------------------------------------------- install */
 let deferredInstall = null;
 
@@ -672,8 +899,17 @@ function boot() {
   $('#btnLoad').onclick = loadLabel;
   $('#btnClear').onclick = () => { state.elements = []; state.selected = null; renderPanel(); render(); };
   for (const btn of document.querySelectorAll('[data-add]')) {
-    btn.onclick = () => ({ text: addText, qr: addQR, bar: addBarcode, box: addBox, line: addLine })[btn.dataset.add]();
+    btn.onclick = () => ({ text: addText, qr: addQR, bar: addBarcode, box: addBox,
+                           line: addLine, img: () => $('#imgFile').click() })[btn.dataset.add]();
   }
+  $('#imgFile').onchange = (e) => {
+    addImageFromFile(e.target.files && e.target.files[0]);
+    e.target.value = '';
+  };
+  $('#zoomOut').onclick = () => zoomStep(-1);
+  $('#zoomIn').onclick = () => zoomStep(1);
+  $('#zoomFit').onclick = () => setZoom('fit');
+  $('#zoomLabel').onclick = () => setZoom('fit');
   $('#tape').onchange = (e) => { state.tapeMm = +e.target.value; renderPanel(); render(); };
   $('#len').oninput = (e) => { state.lengthMm = clamp(+e.target.value || 10, 10, 300); render(); };
   $('#autolen').onchange = (e) => { state.autoLength = e.target.checked; $('#len').disabled = state.autoLength; render(); };
@@ -684,6 +920,8 @@ function boot() {
   window.addEventListener('resize', () => render());
 
   wireInstall();
+
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => render());
 
   addText('Hello');
   syncControls();

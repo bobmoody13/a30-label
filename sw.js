@@ -1,7 +1,11 @@
 /* A30 Label - offline cache */
-const CACHE = 'a30-label-v2';
-const FILES = ['./', './index.html', './app.js', './wire.js', './qrcode.js',
-               './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'a30-label-v4';
+const FILES = ['./', './index.html', './app.js', './wire.js', './qrcode.js', './fonts.css',
+               './manifest.webmanifest', './icon-192.png', './icon-512.png',
+               './fonts/caveat.woff2', './fonts/pacifico.woff2', './fonts/great-vibes.woff2',
+               './fonts/dancing-script.woff2', './fonts/satisfy.woff2', './fonts/lobster.woff2',
+               './fonts/righteous.woff2', './fonts/anton.woff2', './fonts/bebas-neue.woff2',
+               './fonts/playfair-display.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
