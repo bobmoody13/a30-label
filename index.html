@@ -28,7 +28,7 @@
   .zoombar button { padding:7px 12px; }
   .zoombar .pill { margin-left:0; }
   #stage { overflow-x:auto; overflow-y:hidden; background:#0b1218; border:1px solid var(--line); border-radius:12px; padding:10px; }
-  #view { display:block; image-rendering:pixelated; background:#fff; border-radius:4px; touch-action:none; }
+  #view { display:block; image-rendering:auto; background:#fff; border-radius:4px; touch-action:none; }
   .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .bar label { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--dim); }
   select, input[type=number], input[type=text], textarea {
@@ -74,6 +74,7 @@
   </div>
   <div id="stage"><canvas id="view"></canvas></div>
   <div class="lenread" id="lenRead"></div>
+  <div class="lenread" id="posRead"></div>
 
   <div class="bar">
     <label>Tape
@@ -103,6 +104,17 @@
     <button id="btnLearnCart" class="tog" title="Remember this cartridge's colours for next time">Learn roll</button>
     <label>Edges <input type="range" id="edge" min="1" max="9" step="1" value="5">
       <span id="edgeVal">5</span></label>
+    <label>Grid <select id="gridSel">
+      <option value="0">off</option>
+      <option value="1">1 mm</option>
+      <option value="2">2 mm</option>
+      <option value="5">5 mm</option>
+      <option value="10">10 mm</option>
+    </select></label>
+    <label><input type="checkbox" id="snapChk"> Snap to grid</label>
+    <label><input type="checkbox" id="marginChk" checked> Printer margin</label>
+    <label>Margin <input type="range" id="marginMm" min="0" max="6" step="0.5" value="2">
+      <span id="marginVal">2 mm</span></label>
     <label><input type="checkbox" id="bgSel"> Ink fill</label>
   </div>
 
@@ -112,6 +124,7 @@
     <button data-add="bar">+ Barcode</button>
     <button data-add="box">+ Box</button>
     <button data-add="line">+ Line</button>
+    <button data-add="frame">+ Frame</button>
     <button data-add="img">+ Picture</button>
     <input type="file" id="imgFile" accept="image/*" hidden>
   </div>
@@ -121,6 +134,8 @@
   <div class="bar">
     <button id="btnInstall" hidden>Install app</button>
     <button id="btnPrint" class="primary">Print</button>
+    <button id="btnUndo" title="Undo the last change">Undo</button>
+    <button id="btnRedo" title="Redo">Redo</button>
     <button id="btnTest">Test label</button>
     <button id="btnSave">Save</button>
     <button id="btnLoad">Load</button>
@@ -142,6 +157,10 @@
     <p class="hint">Batch list: one label per line. Every line prints as its own label with
        {item} swapped in for that line.</p>
     <textarea id="batch" rows="4" placeholder="Coffee&#10;Tea&#10;Sugar"></textarea>
+    <div class="bar">
+      <label>Import a list (CSV or TXT) <input type="file" id="batchFile" accept=".csv,.txt,text/csv,text/plain"></label>
+    </div>
+    <p class="hint">The first column of every row becomes one label. Export an Excel sheet as CSV and load it here.</p>
   </details>
 
   <details>

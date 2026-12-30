@@ -130,6 +130,10 @@ const state = {
   flip180: false,
   edge: 5,                   // 1..9 edge weight: 5 is faithful, higher is bolder
   preview: 'smooth',         // 'smooth' looks like the printed label, 'dots' shows the burn pattern
+  grid: 0,                   // 0 off, otherwise grid step in mm
+  snap: false,               // snap dragging to the grid
+  margin: true,              // show where the printer cannot reach
+  marginMm: 2,               // unprintable lead and tail, in mm
   ribbon: 'white',           // background: the tape in the cartridge
   printColour: 'black',      // the ribbon in the cartridge: what the head lays down
   bg: 0,                     // 1 = flood the label with ink, letters knocked out
@@ -225,6 +229,50 @@ function labelDots() {
   return { W: Math.round(maxX), H };
 }
 
+/* ---------------------------------------------------------------- undo */
+let undoStack = [], redoStack = [];
+
+function snapshotState() {
+  return JSON.stringify({
+    elements: state.elements.map(e2 => { const c = Object.assign({}, e2); delete c._bmp; return c; }),
+    lengthMm: state.lengthMm, autoLength: state.autoLength,
+    ribbon: state.ribbon, printColour: state.printColour, bg: state.bg,
+    selected: state.selected,
+  });
+}
+
+function applySnapshot(s2) {
+  let d;
+  try { d = JSON.parse(s2); } catch (e) { return; }
+  state.elements = d.elements || [];
+  state.lengthMm = d.lengthMm == null ? state.lengthMm : d.lengthMm;
+  state.autoLength = !!d.autoLength;
+  state.ribbon = d.ribbon || state.ribbon;
+  state.printColour = d.printColour || state.printColour;
+  state.bg = d.bg ? 1 : 0;
+  state.selected = state.elements.some(e2 => e2.id === (d.selected || state.selected))
+    ? (d.selected || state.selected) : null;
+  syncControls(); renderPanel(); render();
+}
+
+function pushUndo() {
+  undoStack.push(snapshotState());
+  if (undoStack.length > 80) undoStack.shift();
+  redoStack.length = 0;
+}
+
+function undo() {
+  if (!undoStack.length) { log('Nothing to undo.'); return; }
+  redoStack.push(snapshotState());
+  applySnapshot(undoStack.pop());
+}
+
+function redo() {
+  if (!redoStack.length) { log('Nothing to redo.'); return; }
+  undoStack.push(snapshotState());
+  applySnapshot(redoStack.pop());
+}
+
 /* ---------------------------------------------------------------- elements */
 function newId() { return Math.random().toString(36).slice(2, 9); }
 
@@ -236,6 +284,7 @@ function nextX() {
 }
 
 function addText(text) {
+  pushUndo();
   const H = tapeDots();
   const size = Math.round(H * 0.5);
   state.elements.push({
@@ -247,6 +296,7 @@ function addText(text) {
 }
 
 function addQR() {
+  pushUndo();
   const H = tapeDots();
   const size = Math.round(H - 12);
   state.elements.push({
@@ -257,6 +307,7 @@ function addQR() {
 }
 
 function addBarcode() {
+  pushUndo();
   const H = tapeDots();
   state.elements.push({
     id: newId(), type: 'bar', data: 'A30-0001',
@@ -381,7 +432,20 @@ function addImageFromFile(file) {
   fr.readAsDataURL(file);
 }
 
+/* A frame is a box that hugs the whole label, so the border follows the tape. */
+function addFrame() {
+  pushUndo();
+  const { W, H } = labelDots();
+  const m = Math.round((state.marginMm || 0) * DOTS_PER_MM) + 2;
+  state.elements.push({
+    id: newId(), type: 'box', x: m, y: m, w: Math.max(16, W - 2 * m), h: Math.max(10, H - 2 * m),
+    lw: 2, style: 'rounded', radius: 8, rot: 0,
+  });
+  select(state.elements[state.elements.length - 1].id);
+}
+
 function addBox() {
+  pushUndo();
   const H = tapeDots();
   state.elements.push({
     id: newId(), type: 'box', x: nextX(), y: 8, w: 160, h: H - 16, lw: 2, rot: 0,
@@ -390,6 +454,7 @@ function addBox() {
 }
 
 function addLine() {
+  pushUndo();
   const H = tapeDots();
   state.elements.push({ id: newId(), type: 'line', x: nextX(), y: Math.round(H / 2), w: 120, h: 2, rot: 0 });
   select(state.elements[state.elements.length - 1].id);
@@ -400,6 +465,7 @@ function select(id) { state.selected = id; renderPanel(); render(); }
 function selectedEl() { return state.elements.find(e => e.id === state.selected) || null; }
 
 function deleteSelected() {
+  pushUndo();
   state.elements = state.elements.filter(e => e.id !== state.selected);
   state.selected = null;
   renderPanel(); render();
@@ -588,6 +654,28 @@ function repeatLayout(el, sw, limit) {
 
 function repeatCount(el, sw, limit) { return repeatLayout(el, sw, limit).n; }
 
+/* Lines of a text item after optional wrapping to a chosen width. */
+function textLines(ctx, el) {
+  const raw = elementText(el).split('\n');
+  if (!el.wrapMm) return raw;
+  ctx.font = fontFor(el);
+  const maxW = el.wrapMm * DOTS_PER_MM;
+  const out = [];
+  for (const line of raw) {
+    const words = line.split(' ');
+    let cur = '';
+    for (const w of words) {
+      const test = cur ? cur + ' ' + w : w;
+      if (cur && ctx.measureText(test).width > maxW) { out.push(cur); cur = w; }
+      else cur = test;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+function lineHeightOf(el) { return el.size * (el.lineH || 1.18); }
+
 function measure(ctx, el) {
   if (el.type === 'text') {
     const fitPad = el.pad == null ? 3 : el.pad;
@@ -601,7 +689,7 @@ function measure(ctx, el) {
     }
     ctx.font = fontFor(el);
     applySpacing(ctx, el);
-    const lines = elementText(el).split('\n');
+    const lines = textLines(ctx, el);
     let w = 0;
     for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
     const sw = Math.ceil(w);
@@ -639,7 +727,7 @@ function measure(ctx, el) {
     if (el.fitHeight) {
       el.h = Math.ceil(lines.length * (tapeDots() - 2 * fitPad) / Math.max(1, lines.length));
     } else {
-      el.h = Math.ceil(lines.length * el.size * 1.18);
+      el.h = Math.ceil(lines.length * lineHeightOf(el));
     }
     if (el.plate || elementColoured(el)) el.h = Math.ceil(el.h + 2 * platePad(el));
     if (el.bend && Math.abs(el.bend) > 4) el.h = Math.ceil(el.h * 1.7);
@@ -671,8 +759,8 @@ function drawElement(ctx, el) {
     ctx.font = fontFor(el);
     applySpacing(ctx, el);
     ctx.textBaseline = 'top';
-    const lines = elementText(el).split('\n');
-    let lh = el.size * 1.18;
+    const lines = textLines(ctx, el);
+    let lh = lineHeightOf(el);
 
     const needsPlate = el.plate || elementColoured(el);
     if (needsPlate) {                      // a coloured plate with contrast text
@@ -995,6 +1083,53 @@ function buildInk() {
   return lastInk;
 }
 
+/* Grid, ruler and the printer's dead zone, drawn on top of the label. */
+function drawGuides(W, H) {
+  const z = state.zoom;
+  const cv = viewCanvas, g = viewCtx;
+  if (state.margin) {
+    const mW = state.marginMm * DOTS_PER_MM * z;
+    const edge = 0.5 * DOTS_PER_MM * z;
+    g.save();
+    g.fillStyle = 'rgba(255, 70, 70, 0.20)';
+    g.fillRect(0, 0, mW, cv.height);
+    g.fillRect(cv.width - mW, 0, mW, cv.height);
+    g.fillRect(0, 0, cv.width, edge);
+    g.fillRect(0, cv.height - edge, cv.width, edge);
+    g.strokeStyle = 'rgba(255, 60, 60, 0.7)';
+    g.lineWidth = 1;
+    g.setLineDash([4, 3]);
+    g.beginPath();
+    g.moveTo(mW, 0); g.lineTo(mW, cv.height);
+    g.moveTo(cv.width - mW, 0); g.lineTo(cv.width - mW, cv.height);
+    g.stroke();
+    g.restore();
+  }
+  if (state.grid) {
+    const step = state.grid * DOTS_PER_MM * z;
+    g.save();
+    g.strokeStyle = 'rgba(60, 120, 220, 0.45)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = step; x < cv.width; x += step) {
+      g.moveTo(Math.round(x) + 0.5, 0); g.lineTo(Math.round(x) + 0.5, cv.height);
+    }
+    for (let y = step; y < cv.height; y += step) {
+      g.moveTo(0, Math.round(y) + 0.5); g.lineTo(cv.width, Math.round(y) + 0.5);
+    }
+    g.stroke();
+    g.fillStyle = 'rgba(20, 80, 200, 0.95)';
+    g.font = '10px system-ui, sans-serif';
+    g.textBaseline = 'top';
+    for (let mm2 = 10; mm2 * DOTS_PER_MM * z <= cv.width; mm2 += 10) {
+      const px = mm2 * DOTS_PER_MM * z;
+      g.fillRect(px, 0, 1, 9);
+      g.fillText(mm2 + 'mm', px + 2, 1);
+    }
+    g.restore();
+  }
+}
+
 function render() {
   const { W, H } = labelDots();
   const { ink } = buildInk();
@@ -1041,6 +1176,7 @@ function render() {
   tmp.width = W; tmp.height = H;
   tmp.getContext('2d').putImageData(id, 0, 0);
   const showDots = state.preview === 'dots';
+  viewCanvas.style.imageRendering = showDots ? 'pixelated' : 'auto';
   viewCtx.imageSmoothingEnabled = !showDots;
   viewCtx.imageSmoothingQuality = 'high';
   // a touch of blur that grows with the zoom, so dots read as ink on paper
@@ -1050,6 +1186,8 @@ function render() {
   viewCtx.drawImage(tmp, 0, 0, viewCanvas.width, viewCanvas.height);
   viewCtx.filter = 'none';
   viewCtx.imageSmoothingEnabled = false;
+
+  drawGuides(W, H);
 
   // selection box
   const sel = selectedEl();
@@ -1081,7 +1219,28 @@ function render() {
     }
     viewCtx.restore();
   }
-  $('#lenRead').textContent = `${(W / DOTS_PER_MM).toFixed(0)} mm long, ${state.tapeMm} mm tape, ${headBytes()} bytes x ${(W / DOTS_PER_MM * DOTS_PER_MM)} rows`;
+  $('#lenRead').textContent = `${(W / DOTS_PER_MM).toFixed(0)} mm long, ${state.tapeMm} mm tape, ${headBytes()} bytes x ${(W / DOTS_PER_MM * DOTS_PER_MM)} rows`
+    + (marginHit(sel, W) ? '  -  part of this sits where the printer cannot print' : '');
+
+  // exact position readout, in millimetres
+  const read = $('#posRead');
+  if (read) {
+    if (sel) {
+      let out = 'x ' + (sel.x / DOTS_PER_MM).toFixed(1) + ' mm   y ' + (sel.y / DOTS_PER_MM).toFixed(1) + ' mm'
+        + '   ' + (sel.w / DOTS_PER_MM).toFixed(1) + ' x ' + (sel.h / DOTS_PER_MM).toFixed(1) + ' mm';
+      if (sel.rot) out += '   rotated ' + Math.round(sel.rot) + '\u00b0';
+      read.textContent = out;
+    } else {
+      read.textContent = 'Tap a word or picture to see and set its exact position.';
+    }
+  }
+}
+
+/* true when any part of the element falls in the unprintable band */
+function marginHit(el, W) {
+  if (!el || !state.margin) return false;
+  const m = state.marginMm * DOTS_PER_MM;
+  return el.x < m || el.x + el.w > W - m || el.y < 4 || el.y + el.h > tapeDots() - 4;
 }
 
 /* ---------------------------------------------------------------- panel */
@@ -1095,12 +1254,25 @@ function field(label, input) {
 
 function renderPanel() {
   const p = $('#panel');
+  // keep the page exactly where the user left it; rebuilding the panel must not jump
+  const keepY = window.scrollY;
+  const keepPanel = p.scrollTop;
   p.innerHTML = '';
   const el = selectedEl();
   if (!el) {
     p.innerHTML = '<p class="hint">Tap something on the label to edit it, or add an element above.</p>';
+    window.scrollTo(0, keepY);
     return;
   }
+  // a Done button so the panel is closed on purpose, never by accident
+  const doneRow = document.createElement('div');
+  doneRow.className = 'rowline';
+  const doneBtn = document.createElement('button');
+  doneBtn.textContent = 'Done editing';
+  doneBtn.className = 'tog';
+  doneBtn.onclick = () => { state.selected = null; renderPanel(); render(); };
+  doneRow.appendChild(doneBtn);
+  p.appendChild(doneRow);
   if (el.type === 'text') {
     const ta = document.createElement('textarea');
     ta.value = el.text; ta.rows = 2;
@@ -1429,14 +1601,88 @@ function renderPanel() {
   inkRow.appendChild(inkBtn);
   p.appendChild(inkRow);
 
+  // exact placement helpers
+  const alignRow = document.createElement('div');
+  alignRow.className = 'rowline';
+  const mkAlign = (label, fn, title) => {
+    const b2 = document.createElement('button');
+    b2.className = 'tog'; b2.textContent = label; b2.title = title || '';
+    b2.onclick = () => { pushUndo(); fn(); render(); };
+    return b2;
+  };
+  alignRow.append(
+    mkAlign('Centre on tape', () => { el.y = Math.round((tapeDots() - el.h) / 2); }, 'Middle of the tape'),
+    mkAlign('Centre along', () => { el.x = Math.round((labelDots().W - el.w) / 2); }, 'Middle of the label'),
+    mkAlign('Top', () => { el.y = 0; }),
+    mkAlign('Bottom', () => { el.y = Math.round(tapeDots() - el.h); })
+  );
+  p.appendChild(alignRow);
+
+  // free rotation
+  const rotRow = document.createElement('div');
+  rotRow.className = 'rowline';
+  const rotR = document.createElement('input');
+  rotR.type = 'range'; rotR.min = 0; rotR.max = 359; rotR.step = 1; rotR.value = Math.round(el.rot || 0);
+  const rotLab = document.createElement('span');
+  rotLab.textContent = Math.round(el.rot || 0) + '\u00b0';
+  rotR.addEventListener('input', () => { el.rot = +rotR.value; rotLab.textContent = el.rot + '\u00b0'; render(); });
+  rotR.addEventListener('change', () => { pushUndo(); renderPanel(); });
+  rotRow.append(document.createTextNode('Rotation'), rotR, rotLab);
+  p.appendChild(rotRow);
+
+  if (el.type === 'text') {
+    const lhRow = document.createElement('div');
+    lhRow.className = 'rowline';
+    const lhR = document.createElement('input');
+    lhR.type = 'range'; lhR.min = 0.8; lhR.max = 2.4; lhR.step = 0.05;
+    lhR.value = el.lineH || 1.18;
+    const lhLab = document.createElement('span');
+    lhLab.textContent = (el.lineH || 1.18).toFixed(2);
+    lhR.addEventListener('input', () => {
+      el.lineH = +lhR.value; lhLab.textContent = el.lineH.toFixed(2); render();
+    });
+    lhR.addEventListener('change', () => { pushUndo(); renderPanel(); });
+    lhRow.append(document.createTextNode('Line spacing'), lhR, lhLab);
+    p.appendChild(lhRow);
+
+    const wrRow = document.createElement('div');
+    wrRow.className = 'rowline';
+    const wrR = document.createElement('input');
+    wrR.type = 'range'; wrR.min = 0; wrR.max = 80; wrR.step = 1; wrR.value = el.wrapMm || 0;
+    const wrLab = document.createElement('span');
+    wrLab.textContent = el.wrapMm ? el.wrapMm + ' mm' : 'off';
+    wrR.addEventListener('input', () => {
+      el.wrapMm = +wrR.value; wrLab.textContent = el.wrapMm ? el.wrapMm + ' mm' : 'off'; render();
+    });
+    wrR.addEventListener('change', () => { pushUndo(); renderPanel(); });
+    wrRow.append(document.createTextNode('Wrap lines at'), wrR, wrLab);
+    p.appendChild(wrRow);
+
+    const caseRow = document.createElement('div');
+    caseRow.className = 'rowline';
+    const mkCase = (label, fn) => {
+      const b2 = document.createElement('button');
+      b2.className = 'tog'; b2.textContent = label;
+      b2.onclick = () => { pushUndo(); el.text = fn(el.text || ''); renderPanel(); render(); };
+      return b2;
+    };
+    caseRow.append(
+      mkCase('UPPER', s2 => s2.toUpperCase()),
+      mkCase('lower', s2 => s2.toLowerCase()),
+      mkCase('Title', s2 => s2.replace(/\b([a-z])(\w*)/g, (m, p1, p2) => p1.toUpperCase() + p2))
+    );
+    p.appendChild(caseRow);
+  }
+
   const row = document.createElement('div');
   row.className = 'rowline';
   const rot = document.createElement('button');
   rot.textContent = 'Rotate 90\u00b0';
-  rot.onclick = () => { el.rot = ((el.rot || 0) + 90) % 360; renderPanel(); render(); };
+  rot.onclick = () => { pushUndo(); el.rot = ((el.rot || 0) + 90) % 360; renderPanel(); render(); };
   const dup = document.createElement('button');
   dup.textContent = 'Duplicate';
   dup.onclick = () => {
+    pushUndo();
     const c = JSON.parse(JSON.stringify(el)); c.id = newId();
     c.x = Math.min(c.x + 12, labelDots().W - 12); c.y = Math.min(c.y + 10, tapeDots() - 12);
     state.elements.push(c); select(c.id);
@@ -1446,10 +1692,15 @@ function renderPanel() {
   del.onclick = deleteSelected;
   row.append(rot, dup, del);
   p.appendChild(row);
+
+  // put the view back exactly where it was, so nothing moves under the user's finger
+  p.scrollTop = keepPanel;
+  if (Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
 }
 
 /* ---------------------------------------------------------------- dragging */
 let drag = null;
+let dragBefore = null;
 
 function canvasPoint(ev) {
   const r = viewCanvas.getBoundingClientRect();
@@ -1496,10 +1747,12 @@ function onDown(ev) {
   const hitEl = list.find(e => hit(e, x, y));
   if (hitEl) {
     select(hitEl.id);
+    dragBefore = snapshotState();
     drag = { el: hitEl, mode: 'move', dx: x - hitEl.x, dy: y - hitEl.y };
     capturePointer(ev);
   } else {
-    state.selected = null; renderPanel(); render();
+    // keep the selection: the panel only closes on Done, so controls never vanish
+    render();
   }
 }
 
@@ -1534,12 +1787,28 @@ function onMove(ev) {
   }
 
   // move: the whole tape is free, the label just has to stay reachable
-  el.x = Math.max(0, Math.round(x - drag.dx));
-  el.y = clamp(Math.round(y - drag.dy), -(el.h - 8), H - 8);
+  let nx = Math.max(0, Math.round(x - drag.dx));
+  let ny = clamp(Math.round(y - drag.dy), -(el.h - 8), H - 8);
+  if (state.snap && state.grid) {
+    const step = Math.round(state.grid * DOTS_PER_MM);
+    nx = Math.round(nx / step) * step;
+    ny = Math.round(ny / step) * step;
+  }
+  el.x = nx; el.y = ny;
   render();
 }
 
-function onUp() { if (drag) { drag = null; renderPanel(); } }
+function onUp() {
+  if (!drag) return;
+  drag = null;
+  if (dragBefore && snapshotState() !== dragBefore) {
+    undoStack.push(dragBefore);
+    if (undoStack.length > 80) undoStack.shift();
+    redoStack.length = 0;
+  }
+  dragBefore = null;
+  renderPanel();
+}
 
 /* ---------------------------------------------------------------- bluetooth */
 let ble = null;   // { device, server, writeChar, notifyChar, pending }
@@ -1996,8 +2265,28 @@ function boot() {
   $('#btnClear').onclick = () => { state.elements = []; state.selected = null; renderPanel(); render(); };
   for (const btn of document.querySelectorAll('[data-add]')) {
     btn.onclick = () => ({ text: addText, qr: addQR, bar: addBarcode, box: addBox,
-                           line: addLine, img: () => $('#imgFile').click() })[btn.dataset.add]();
+                           line: addLine, frame: addFrame,
+                           img: () => $('#imgFile').click() })[btn.dataset.add]();
   }
+  $('#batchFile').onchange = (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      const rows = String(rd.result).split(/\r?\n/).filter(x2 => x2.trim());
+      const items = rows.map(line => {
+        // first column, quotes stripped: works for CSV straight out of Excel
+        const m = line.match(/^\s*("([^"]*)"|[^,;\t]*)/);
+        return (m ? (m[2] != null ? m[2] : m[1]) : line).trim();
+      }).filter(Boolean);
+      state.batch = items.join('\n');
+      if ($('#batch')) $('#batch').value = state.batch;
+      log('Imported ' + items.length + ' lines for batch printing.');
+      render();
+    };
+    rd.readAsText(f);
+    e.target.value = '';
+  };
   $('#imgFile').onchange = (e) => {
     addImageFromFile(e.target.files && e.target.files[0]);
     e.target.value = '';
@@ -2065,6 +2354,34 @@ function boot() {
       if (c) { applyCartridge(c.print, c.tape); log('Cartridge set: ' + c.name); }
     };
   }
+  if ($('#gridSel')) {
+    $('#gridSel').value = String(state.grid);
+    $('#gridSel').onchange = () => { state.grid = +$('#gridSel').value; if (state.grid && !state.snap) { state.snap = true; $('#snapChk').checked = true; } render(); };
+  }
+  if ($('#snapChk')) {
+    $('#snapChk').checked = !!state.snap;
+    $('#snapChk').onchange = () => { state.snap = $('#snapChk').checked; };
+  }
+  if ($('#marginChk')) {
+    $('#marginChk').checked = !!state.margin;
+    $('#marginChk').onchange = () => { state.margin = $('#marginChk').checked; render(); };
+  }
+  if ($('#marginMm')) {
+    $('#marginMm').value = String(state.marginMm);
+    $('#marginMm').oninput = () => {
+      state.marginMm = +$('#marginMm').value;
+      if ($('#marginVal')) $('#marginVal').textContent = state.marginMm + ' mm';
+      render();
+    };
+  }
+  if ($('#btnUndo')) $('#btnUndo').onclick = () => undo();
+  if ($('#btnRedo')) $('#btnRedo').onclick = () => redo();
+  document.addEventListener('keydown', (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey)) return;
+    const k = ev.key.toLowerCase();
+    if (k === 'z' && !ev.shiftKey) { ev.preventDefault(); undo(); }
+    else if ((k === 'z' && ev.shiftKey) || k === 'y') { ev.preventDefault(); redo(); }
+  });
   if ($('#btnReadCart')) $('#btnReadCart').onclick = () => { readCartridge(); };
   if ($('#btnLearnCart')) $('#btnLearnCart').onclick = () => { learnCartridge(); };
   $('#bgSel').onchange = (e) => { state.bg = e.target.checked ? 1 : 0; render(); };
