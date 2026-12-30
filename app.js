@@ -76,6 +76,46 @@ const RIBBONS = [
   { key: 'black',     name: 'Black',            hex: '#101010', dark: true },
 ];
 
+/* Cartridges sold for the A30/P12 are a ribbon colour on a tape colour, so the
+   roll sets both what prints and what sits behind it. */
+const CARTRIDGES = [
+  { name: 'Black on white',   print: 'black',  tape: 'white' },
+  { name: 'Gold on white',    print: 'gold',   tape: 'white' },
+  { name: 'Silver on white',  print: 'silver', tape: 'white' },
+  { name: 'Gold on black',    print: 'gold',   tape: 'black' },
+  { name: 'Silver on black',  print: 'silver', tape: 'black' },
+  { name: 'White on black',   print: 'white',  tape: 'black' },
+  { name: 'Black on gold',    print: 'black',  tape: 'gold' },
+  { name: 'Black on silver',  print: 'black',  tape: 'silver' },
+  { name: 'Black on pink',    print: 'black',  tape: 'pink' },
+  { name: 'White on navy',    print: 'white',  tape: 'navy' },
+  { name: 'Gold on navy',     print: 'gold',   tape: 'navy' },
+  { name: 'Black on kraft',   print: 'black',  tape: 'kraft' },
+  { name: 'Black on yellow',  print: 'black',  tape: 'yellow' },
+  { name: 'White on purple',  print: 'white',  tape: 'purple' },
+  { name: 'Gold on dark red', print: 'gold',   tape: 'darkred' },
+  { name: 'Black on light blue', print: 'black', tape: 'lblue' },
+];
+
+function applyCartridge(printKey, tapeKey) {
+  state.printColour = printKey || 'black';
+  state.ribbon = tapeKey || 'white';
+  syncControls();
+  render();
+}
+
+const LEARN_KEY = 'a30.cartridgeMap';
+
+function learnedMap() {
+  try { return JSON.parse(localStorage.getItem(LEARN_KEY) || '{}'); } catch (e) { return {}; }
+}
+
+function cartridgeCode() {
+  const p = printerInfoRaw;
+  const parts = [(p.serial || '').trim(), p.chip == null ? '' : p.chip, p.label == null ? '' : p.label];
+  return parts.join('/');
+}
+
 function ribbon() {
   return RIBBONS.find(r => r.key === state.ribbon) || RIBBONS[0];
 }
@@ -90,7 +130,8 @@ const state = {
   flip180: false,
   edge: 5,                   // 1..9 edge weight: 5 is faithful, higher is bolder
   preview: 'smooth',         // 'smooth' looks like the printed label, 'dots' shows the burn pattern
-  ribbon: 'white',           // tape colour (preview + knock-out behaviour)
+  ribbon: 'white',           // background: the tape in the cartridge
+  printColour: 'black',      // the ribbon in the cartridge: what the head lays down
   bg: 0,                     // 1 = flood the label with ink, letters knocked out
   serialStart: 1,
   serialStep: 1,
@@ -984,9 +1025,11 @@ function render() {
     const h = colourHex(t2.key);
     return { mask: t2.mask, r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16) };
   });
+  const pc = colourHex(state.printColour || 'black');
+  const inkRGB = [parseInt(pc.slice(1, 3), 16), parseInt(pc.slice(3, 5), 16), parseInt(pc.slice(5, 7), 16)];
   for (let i = 0; i < W * H; i++) {
     let r = rgb[0], g = rgb[1], b = rgb[2];
-    if (ink[i]) { r = 16; g = 16; b = 16; }
+    if (ink[i]) { r = inkRGB[0]; g = inkRGB[1]; b = inkRGB[2]; }
     else {
       for (let k2 = 0; k2 < tintRGB.length; k2++) {
         if (tintRGB[k2].mask[i]) { r = tintRGB[k2].r; g = tintRGB[k2].g; b = tintRGB[k2].b; break; }
@@ -1501,6 +1544,83 @@ function onUp() { if (drag) { drag = null; renderPanel(); } }
 /* ---------------------------------------------------------------- bluetooth */
 let ble = null;   // { device, server, writeChar, notifyChar, pending }
 
+/* what the printer says about itself; the cartridge chip shows up here */
+let printerInfoRaw = { battery: null, paper: null, cover: null, firmware: null, serial: null,
+                       version: null, mac: null, power: null, label: null, chip: null, hot: null };
+
+function hexBytes(arr) {
+  return Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join(' ');
+}
+
+/* Status replies are 1a <type> <value...> per the P12 family. */
+function recordPrinterResponse(arr) {
+  if (!arr || arr.length < 2) return;
+  if (arr[0] !== 0x1a) {
+    log('Printer said: ' + hexBytes(arr));
+    return;
+  }
+  const type = arr[1];
+  const v = arr[2];
+  if (type === 0x03) printerInfoRaw.hot = v === 0xa9 ? -1 : (v === 0xa8 ? 0 : 1);
+  else if (type === 0x04) printerInfoRaw.battery = v;
+  else if (type === 0x05) printerInfoRaw.cover = v === 0x98 ? 'open' : 'closed';
+  else if (type === 0x06) printerInfoRaw.paper = v === 0x88 ? 'out' : 'ok';
+  else if (type === 0x07) printerInfoRaw.firmware = Array.from(arr.slice(2)).join('.');
+  else if (type === 0x08) printerInfoRaw.serial = String.fromCharCode.apply(null, arr.slice(2));
+  else if (type === 0x09) printerInfoRaw.power = v;
+  else if (type === 0x0c) printerInfoRaw.label = v === 0x0b ? 0 : (v === 0x26 ? 3 : 2);
+  else if (type === 0x0d) printerInfoRaw.mac = String.fromCharCode.apply(null, arr.slice(2));
+  else if (type === 0x11) printerInfoRaw.version = Array.from(arr.slice(2)).join('.');
+  else if (type === 0x17) printerInfoRaw.chip = v;
+  log('Printer status: ' + hexBytes(arr));
+}
+
+const STATUS_QUERIES = {
+  label: [0x1f, 0x11, 0x19],
+  paper: [0x1f, 0x11, 0x11],
+  serial: [0x1f, 0x11, 0x09],
+  version: [0x1f, 0x11, 0x33],
+  firmware: [0x1f, 0x11, 0x07],
+  chip: [0x1f, 0x11, 0x17],
+};
+
+/* Ask the printer what is loaded. If that cartridge has been seen before the
+   colours are applied automatically. */
+async function readCartridge() {
+  if (!ble) { alert('Connect to the printer first.'); return; }
+  log('Reading the cartridge...');
+  for (const k of Object.keys(STATUS_QUERIES)) {
+    const wasPending = ble.pending;
+    await send(new Uint8Array(STATUS_QUERIES[k]));
+    await waitResponse(350);
+    if (wasPending) ble.pending = null;
+  }
+  const code = cartridgeCode();
+  const map = learnedMap();
+  const known = map[code];
+  log('Cartridge codes: serial=' + (printerInfoRaw.serial || '?')
+      + ' label=' + printerInfoRaw.label + ' chip=' + printerInfoRaw.chip);
+  if (known) {
+    applyCartridge(known.print, known.tape);
+    log('Cartridge recognised: ' + known.name + '. Colours set.');
+  } else {
+    log('This cartridge has not been seen before. Set Print colour and Background, then tap "Learn this cartridge".');
+  }
+  renderPanel();
+}
+
+function learnCartridge() {
+  const code = cartridgeCode();
+  const map = learnedMap();
+  const found = CARTRIDGES.find(c => c.print === state.printColour && c.tape === state.ribbon);
+  map[code] = {
+    print: state.printColour, tape: state.ribbon,
+    name: found ? found.name : (colourLabel(state.printColour) + ' on ' + colourLabel(state.ribbon)),
+  };
+  try { localStorage.setItem(LEARN_KEY, JSON.stringify(map)); } catch (e) { /* private mode */ }
+  log('Learned cartridge ' + code + ' = ' + map[code].name);
+}
+
 async function connect() {
   if (!navigator.bluetooth) {
     log('This browser has no Bluetooth support. Use Chrome on Android, opened over https.');
@@ -1535,7 +1655,11 @@ async function connect() {
     try {
       notifyChar = await service.getCharacteristic(0xff03);
       await notifyChar.startNotifications();
-      notifyChar.addEventListener('characteristicvaluechanged', () => {
+      notifyChar.addEventListener('characteristicvaluechanged', (ev) => {
+        try {
+          const dv = ev.target.value;
+          recordPrinterResponse(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+        } catch (e) { /* ignore malformed notification */ }
         if (ble && ble.pending) { const r = ble.pending; ble.pending = null; r(); }
       });
     } catch (e) {
@@ -1642,7 +1766,7 @@ function saveLabel() {
   all[name] = {
     tapeMm: state.tapeMm, autoLength: state.autoLength, lengthMm: state.lengthMm,
     density: state.density, flip180: state.flip180, bg: state.bg, ribbon: state.ribbon,
-    edge: state.edge, preview: state.preview,
+    edge: state.edge, preview: state.preview, printColour: state.printColour,
     serialStart: state.serialStart, serialStep: state.serialStep, batch: state.batch,
     elements: state.elements,
   };
@@ -1664,6 +1788,7 @@ function loadLabel() {
   state.ribbon = l.ribbon || 'white';
   state.edge = l.edge == null ? 5 : clamp(l.edge, 1, 9);
   state.preview = l.preview === 'dots' ? 'dots' : 'smooth';
+  state.printColour = l.printColour || 'black';
   state.serialStart = l.serialStart == null ? 1 : l.serialStart;
   state.serialStep = l.serialStep == null ? 1 : l.serialStep;
   state.batch = l.batch || '';
@@ -1804,9 +1929,14 @@ function wireInstall() {
 function syncControls() {
   $('#tape').value = String(state.tapeMm);
   if ($('#ribbonSel')) $('#ribbonSel').value = state.ribbon;
+  if ($('#printCol')) $('#printCol').value = state.printColour || 'black';
+  if ($('#cartSel')) {
+    const hit = CARTRIDGES.find(c => c.print === (state.printColour || 'black') && c.tape === state.ribbon);
+    $('#cartSel').value = hit ? hit.name : '';
+  }
   if ($('#edge')) $('#edge').value = String(state.edge);
   if ($('#prevMode')) {
-    $('#prevMode').textContent = state.preview === 'dots' ? 'Preview: dots' : 'Preview: smooth';
+    $('#prevMode').textContent = state.preview === 'dots' ? 'Dots view' : 'Smooth view';
     $('#prevMode').classList.toggle('on', state.preview !== 'dots');
   }
   if ($('#bgSel')) $('#bgSel').checked = !!state.bg;
@@ -1912,13 +2042,31 @@ function boot() {
       o.value = r.key; o.textContent = r.name;
       rsel.appendChild(o);
     }
-    rsel.onchange = () => {
-      state.ribbon = rsel.value;
-      state.bg = ribbon().dark ? 1 : 0;      // dark tape: lift the ink so the ribbon shows
-      if ($('#bgSel')) $('#bgSel').checked = !!state.bg;
-      render();
+    rsel.onchange = () => { state.ribbon = rsel.value; render(); };
+  }
+  const psel = $('#printCol');
+  if (psel) {
+    for (const r of RIBBONS) {
+      const o = document.createElement('option');
+      o.value = r.key; o.textContent = r.name;
+      psel.appendChild(o);
+    }
+    psel.onchange = () => { state.printColour = psel.value; render(); };
+  }
+  const csel = $('#cartSel');
+  if (csel) {
+    for (const c of CARTRIDGES) {
+      const o = document.createElement('option');
+      o.value = c.name; o.textContent = c.name;
+      csel.appendChild(o);
+    }
+    csel.onchange = () => {
+      const c = CARTRIDGES.find(x2 => x2.name === csel.value);
+      if (c) { applyCartridge(c.print, c.tape); log('Cartridge set: ' + c.name); }
     };
   }
+  if ($('#btnReadCart')) $('#btnReadCart').onclick = () => { readCartridge(); };
+  if ($('#btnLearnCart')) $('#btnLearnCart').onclick = () => { learnCartridge(); };
   $('#bgSel').onchange = (e) => { state.bg = e.target.checked ? 1 : 0; render(); };
   if ($('#prevMode')) {
     $('#prevMode').onclick = () => {

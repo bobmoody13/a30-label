@@ -42,7 +42,7 @@
   #panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:9px; }
   .field { display:flex; flex-direction:column; gap:5px; font-size:13px; color:var(--dim); }
   .rowline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--dim); }
-  .tog { width:40px; padding:8px 0; text-align:center; }
+  .tog { white-space: nowrap; width:40px; padding:8px 0; text-align:center; }
   .tog.on { background:var(--acc); border-color:var(--acc); color:#fff; }
   .tog.wide { width:auto; padding:8px 11px; }
   .lbl { color:var(--dim); }
@@ -69,7 +69,7 @@
     <button id="zoomOut" aria-label="Zoom out">&minus;</button>
     <button id="zoomFit">Fit</button>
     <button id="zoomIn" aria-label="Zoom in">+</button>
-    <button id="prevMode" class="tog">Preview: smooth</button>
+    <button id="prevMode" class="tog" title="Smooth view, or the raw dot pattern">Smooth view</button>
     <span id="zoomLabel" class="pill">100%</span>
   </div>
   <div id="stage"><canvas id="view"></canvas></div>
@@ -96,7 +96,11 @@
     </label>
     <label>Copies <input type="number" id="copies" min="1" max="20" value="1"></label>
     <label><input type="checkbox" id="flip"> Flip 180&deg;</label>
-    <label>Ribbon <select id="ribbonSel"></select></label>
+    <label>Cartridge <select id="cartSel"><option value="">choose...</option></select></label>
+    <label>Print colour <select id="printCol"></select></label>
+    <label>Background <select id="ribbonSel"></select></label>
+    <button id="btnReadCart" class="tog" title="Ask the printer which cartridge is loaded">Read roll</button>
+    <button id="btnLearnCart" class="tog" title="Remember this cartridge's colours for next time">Learn roll</button>
     <label>Edges <input type="range" id="edge" min="1" max="9" step="1" value="5">
       <span id="edgeVal">5</span></label>
     <label><input type="checkbox" id="bgSel"> Ink fill</label>
