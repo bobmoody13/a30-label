@@ -88,6 +88,7 @@ const state = {
   density: 3,
   copies: 1,
   flip180: false,
+  edge: 5,                   // 1..9 edge weight: 5 is faithful, higher is bolder
   ribbon: 'white',           // tape colour (preview + knock-out behaviour)
   bg: 0,                     // 1 = flood the label with ink, letters knocked out
   serialStart: 1,
@@ -240,20 +241,34 @@ function imgBitmap(el, img) {
   const key = [w, h, el.mode, el.cutoff, el.ink ? 1 : 0].join('|');
   if (el._bmp && el._bmpKey === key) return el._bmp;
 
+  // render the picture at 3x the printer grid, then average each dot's area
+  const IS = 3;
   const c = document.createElement('canvas');
-  c.width = w; c.height = h;
+  c.width = w * IS; c.height = h * IS;
   const g = c.getContext('2d', { willReadFrequently: true });
   g.imageSmoothingEnabled = true;
   g.imageSmoothingQuality = 'high';
-  g.drawImage(img, 0, 0, w, h);
-  const d = g.getImageData(0, 0, w, h);
-  const gray = new Float32Array(w * h);
+  g.drawImage(img, 0, 0, w * IS, h * IS);
+  const d = g.getImageData(0, 0, w * IS, h * IS);
+  const fine = new Float32Array(w * IS * h * IS);
   for (let i = 0, p = 0; i < d.data.length; i += 4, p++) {
     const a = d.data[i + 3] / 255;
     const r = d.data[i] * a + 255 * (1 - a);
     const gg = d.data[i + 1] * a + 255 * (1 - a);
     const bb = d.data[i + 2] * a + 255 * (1 - a);
-    gray[p] = 0.299 * r + 0.587 * gg + 0.114 * bb;
+    fine[p] = 0.299 * r + 0.587 * gg + 0.114 * bb;
+  }
+  const gray = new Float32Array(w * h);
+  const area = IS * IS;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let dy = 0; dy < IS; dy++) {
+        const row = (y * IS + dy) * w * IS + x * IS;
+        for (let dx = 0; dx < IS; dx++) sum += fine[row + dx];
+      }
+      gray[y * w + x] = sum / area;
+    }
   }
 
   const cutoff = el.cutoff == null ? 128 : el.cutoff;
@@ -768,15 +783,86 @@ function ensureDotCanvas(W, H) {
 }
 
 /* returns the packed 1bpp raster of the whole label, head-oriented */
+/* The art is drawn at SS times the printer grid and then averaged down, so a
+   curve lands on whole dots by how much of each dot it covers. That is what
+   makes the letters, emoji and edges smoother than a 1:1 threshold. */
+let SUPERSAMPLE = true;
+const SS = 4;
+let artCanvas = null, artCtx = null;
+
+function ensureArtCanvas(W, H) {
+  if (!artCanvas) {
+    artCanvas = document.createElement('canvas');
+    artCtx = artCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  artCanvas.width = W * SS; artCanvas.height = H * SS;
+  artCtx.setTransform(SS, 0, 0, SS, 0, 0);
+  artCtx.imageSmoothingEnabled = false;     // pictures keep their burnt dots
+  artCtx.fillStyle = state.bg ? '#000' : '#fff';
+  artCtx.fillRect(0, 0, W, H);
+}
+
+function edgeThreshold() { return 80 + (clamp(Math.round(state.edge || 5), 1, 9) - 1) * 12; }
+
 function buildInk() {
   const { W, H } = labelDots();
   ensureDotCanvas(W, H);
-  for (const el of state.elements) { measure(dotCtx, el); drawElement(dotCtx, el); }
-  const img = dotCtx.getImageData(0, 0, W, H).data;
+  const th = edgeThreshold();
   const ink = new Uint8Array(W * H);
-  for (let i = 0, p = 0; i < img.length; i += 4, p++) {
-    const lum = 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
-    if (lum < 128) ink[p] = 1;
+
+  if (!SUPERSAMPLE) {                       // straight 1:1 threshold (kept for comparison)
+    for (const el of state.elements) { measure(dotCtx, el); drawElement(dotCtx, el); }
+    const img = dotCtx.getImageData(0, 0, W, H).data;
+    for (let i = 0, p = 0; i < img.length; i += 4, p++) {
+      const lum = 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
+      if (lum < th) ink[p] = 1;
+    }
+    return { ink, W, H };
+  }
+
+  ensureArtCanvas(W, H);
+  for (const el of state.elements) { measure(dotCtx, el); drawElement(artCtx, el); }
+  const src = artCtx.getImageData(0, 0, W * SS, H * SS).data;
+
+  // average each dot's area, and note how much colour is in it (emoji are coloured)
+  const lum = new Float32Array(W * H);
+  const sat = new Float32Array(W * H);
+  const n = SS * SS;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let r = 0, g = 0, b = 0;
+      for (let dy = 0; dy < SS; dy++) {
+        const row = ((y * SS + dy) * W * SS + x * SS) * 4;
+        for (let dx = 0; dx < SS; dx++) {
+          const i = row + dx * 4;
+          r += src[i]; g += src[i + 1]; b += src[i + 2];
+        }
+      }
+      r /= n; g /= n; b /= n;
+      const p = y * W + x;
+      lum[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+      sat[p] = Math.max(r, g, b) - Math.min(r, g, b);
+    }
+  }
+
+  // plain art: a dot is burnt when more than half of it is covered.
+  // coloured art (emoji): dithered, so a yellow face still reads as a face.
+  const buf = Float32Array.from(lum);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = y * W + x;
+      if (sat[p] <= 45) { ink[p] = lum[p] < th ? 1 : 0; continue; }
+      const old2 = buf[p];
+      const dark = old2 < th ? 1 : 0;
+      ink[p] = dark;
+      const err = (old2 - (dark ? 0 : 255)) * 0.75;
+      if (x + 1 < W) buf[p + 1] += err * 7 / 16;
+      if (y + 1 < H) {
+        if (x > 0) buf[p + W - 1] += err * 3 / 16;
+        buf[p + W] += err * 5 / 16;
+        if (x + 1 < W) buf[p + W + 1] += err * 1 / 16;
+      }
+    }
   }
   return { ink, W, H };
 }
@@ -1416,6 +1502,7 @@ function saveLabel() {
   all[name] = {
     tapeMm: state.tapeMm, autoLength: state.autoLength, lengthMm: state.lengthMm,
     density: state.density, flip180: state.flip180, bg: state.bg, ribbon: state.ribbon,
+    edge: state.edge,
     serialStart: state.serialStart, serialStep: state.serialStep, batch: state.batch,
     elements: state.elements,
   };
@@ -1435,6 +1522,7 @@ function loadLabel() {
   state.tapeMm = l.tapeMm; state.autoLength = l.autoLength; state.lengthMm = l.lengthMm;
   state.density = l.density; state.flip180 = !!l.flip180; state.bg = l.bg ? 1 : 0;
   state.ribbon = l.ribbon || 'white';
+  state.edge = l.edge == null ? 5 : clamp(l.edge, 1, 9);
   state.serialStart = l.serialStart == null ? 1 : l.serialStart;
   state.serialStep = l.serialStep == null ? 1 : l.serialStep;
   state.batch = l.batch || '';
@@ -1575,6 +1663,7 @@ function wireInstall() {
 function syncControls() {
   $('#tape').value = String(state.tapeMm);
   if ($('#ribbonSel')) $('#ribbonSel').value = state.ribbon;
+  if ($('#edge')) $('#edge').value = String(state.edge);
   if ($('#bgSel')) $('#bgSel').checked = !!state.bg;
   if ($('#serStart')) $('#serStart').value = String(state.serialStart);
   if ($('#serStep')) $('#serStep').value = String(state.serialStep);
@@ -1686,6 +1775,11 @@ function boot() {
     };
   }
   $('#bgSel').onchange = (e) => { state.bg = e.target.checked ? 1 : 0; render(); };
+  if ($('#edge')) {
+    const syncEdge = () => { if ($('#edgeVal')) $('#edgeVal').textContent = String(state.edge); };
+    $('#edge').oninput = (e) => { state.edge = clamp(Math.round(+e.target.value), 1, 9); syncEdge(); render(); };
+    syncEdge();
+  }
   $('#serStart').onchange = (e) => { state.serialStart = Math.round(+e.target.value || 0); render(); };
   $('#serStep').onchange = (e) => { state.serialStep = Math.round(+e.target.value || 1); render(); };
   $('#batch').oninput = (e) => { state.batch = e.target.value; render(); };
