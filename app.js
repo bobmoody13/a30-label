@@ -414,6 +414,29 @@ function platePad(el) { return el.platePad == null ? 5 : el.platePad; }
 function inkColor(el) { return (state.bg ^ (el.ink ? 1 : 0)) ? '#fff' : '#000'; }
 function paperColor(el) { return (state.bg ^ (el.ink ? 1 : 0)) ? '#000' : '#fff'; }
 
+/* An element can be given a colour from the tape palette. The head still only
+   burns black, so a coloured element is drawn as a plate of ink with its own
+   marks left bare: the marks then show the tape colour. The preview paints the
+   marks in the chosen colour so you can see what it will look like. */
+let drawTarget = 'ink';                    // 'ink' = burns, 'tint' = colour layer
+function elementColoured(el) { return !!(el.color && el.color !== 'ink'); }
+function markColor(el) {
+  if (!elementColoured(el)) return inkColor(el);
+  return drawTarget === 'ink' ? '#fff' : '#000';
+}
+function plateColor(el) {
+  if (!elementColoured(el)) return paperColor(el);
+  return drawTarget === 'ink' ? '#000' : '#fff';
+}
+function colourLabel(key) {
+  const r = RIBBONS.find(x2 => x2.key === key);
+  return r ? r.name : String(key);
+}
+function colourHex(key) {
+  const r = RIBBONS.find(x2 => x2.key === key);
+  return r ? r.hex : '#000000';
+}
+
 /* text along an arc: bend > 0 arches up, bend < 0 dips down */
 function drawArcText(ctx, text, el, x0, y0, colour) {
   const chars = Array.from(text);
@@ -571,13 +594,13 @@ function measure(ctx, el) {
       el.w = lay.n > 1 ? lay.n * sw + (lay.n - 1) * lay.gap : sw;
       el._n = lay.n; el._gap = lay.gap;
     }
-    if (el.plate) el.w = Math.ceil(el.w + 2 * platePad(el));
+    if (el.plate || elementColoured(el)) el.w = Math.ceil(el.w + 2 * platePad(el));
     if (el.fitHeight) {
       el.h = Math.ceil(lines.length * (tapeDots() - 2 * fitPad) / Math.max(1, lines.length));
     } else {
       el.h = Math.ceil(lines.length * el.size * 1.18);
     }
-    if (el.plate) el.h = Math.ceil(el.h + 2 * platePad(el));
+    if (el.plate || elementColoured(el)) el.h = Math.ceil(el.h + 2 * platePad(el));
     if (el.bend && Math.abs(el.bend) > 4) el.h = Math.ceil(el.h * 1.7);
   } else if (el.type === 'qr') {
     el.w = el.size; el.h = el.size;
@@ -595,19 +618,23 @@ function drawElement(ctx, el) {
   ctx.translate(el.x + el.w / 2, el.y + el.h / 2);
   ctx.rotate((el.rot || 0) * Math.PI / 180);
   const x0 = -el.w / 2, y0 = -el.h / 2;
-  ctx.fillStyle = inkColor(el);
-  ctx.strokeStyle = inkColor(el);
+  ctx.fillStyle = markColor(el);
+  ctx.strokeStyle = markColor(el);
 
   if (el.type === 'text') {
-    const colour = inkColor(el);
-    const paper = paperColor(el);
+    // plain items: the plate (if any) is ink and the letters are cut out of it.
+    // coloured items: the plate is the ink and the letters are the bare tape.
+    const coloured = elementColoured(el);
+    const colour = coloured ? plateColor(el) : markColor(el);
+    const paper = coloured ? markColor(el) : plateColor(el);
     ctx.font = fontFor(el);
     applySpacing(ctx, el);
     ctx.textBaseline = 'top';
     const lines = elementText(el).split('\n');
     let lh = el.size * 1.18;
 
-    if (el.plate) {                        // a coloured plate with contrast text
+    const needsPlate = el.plate || elementColoured(el);
+    if (needsPlate) {                      // a coloured plate with contrast text
       const pad = platePad(el);
       const rr = Math.min(el.radius || 0, Math.min(el.w, el.h) / 2);
       ctx.fillStyle = colour;
@@ -622,8 +649,8 @@ function drawElement(ctx, el) {
       ctx.strokeStyle = colour;
     }
 
-    const ox = el.plate ? platePad(el) : 0;
-    const oy = el.plate ? platePad(el) : 0;
+    const ox = needsPlate ? platePad(el) : 0;
+    const oy = needsPlate ? platePad(el) : 0;
     const bx = x0 + ox, by = y0 + oy;      // top-left of the text area
 
     const paint = (line, lx, ly) => {
@@ -790,6 +817,28 @@ function ensureDotCanvas(W, H) {
 let SUPERSAMPLE = true;
 const SS = 4;
 let artCanvas = null, artCtx = null;
+const tintPool = new Map();          // colour key -> {canvas, ctx}
+
+function tintCtxFor(key, W, H, fresh) {
+  let e = tintPool.get(key);
+  if (!e) {
+    const canvas = document.createElement('canvas');
+    e = { canvas: canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }) };
+    tintPool.set(key, e);
+  }
+  if (e.canvas.width !== W * SS || e.canvas.height !== H * SS) {
+    e.canvas.width = W * SS; e.canvas.height = H * SS;
+    fresh = true;
+  }
+  if (fresh) {
+    e.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    e.ctx.fillStyle = '#fff';
+    e.ctx.fillRect(0, 0, W * SS, H * SS);
+  }
+  e.ctx.setTransform(SS, 0, 0, SS, 0, 0);
+  e.ctx.imageSmoothingEnabled = false;
+  return e.ctx;
+}
 
 function ensureArtCanvas(W, H) {
   if (!artCanvas) {
@@ -803,7 +852,30 @@ function ensureArtCanvas(W, H) {
   artCtx.fillRect(0, 0, W, H);
 }
 
+/* average a supersampled layer down to one bit per printer dot */
+function layerMask(canvas, W, H) {
+  const src = canvas.getContext('2d').getImageData(0, 0, W * SS, H * SS).data;
+  const mask = new Uint8Array(W * H);
+  const n = SS * SS;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let sum = 0;
+      for (let dy = 0; dy < SS; dy++) {
+        const row = ((y * SS + dy) * W * SS + x * SS) * 4;
+        for (let dx = 0; dx < SS; dx++) {
+          const i = row + dx * 4;
+          sum += 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+        }
+      }
+      if (sum / n < 128) mask[y * W + x] = 1;
+    }
+  }
+  return mask;
+}
+
 function edgeThreshold() { return 80 + (clamp(Math.round(state.edge || 5), 1, 9) - 1) * 12; }
+
+let lastInk = null;
 
 function buildInk() {
   const { W, H } = labelDots();
@@ -818,11 +890,23 @@ function buildInk() {
       const lum = 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
       if (lum < th) ink[p] = 1;
     }
-    return { ink, W, H };
+    lastInk = { ink, W, H, tints: [] };
+    return lastInk;
   }
 
   ensureArtCanvas(W, H);
-  for (const el of state.elements) { measure(dotCtx, el); drawElement(artCtx, el); }
+  const usedTints = [];
+  for (const el of state.elements) {
+    measure(dotCtx, el);
+    drawTarget = 'ink'; drawElement(artCtx, el);
+    if (elementColoured(el)) {
+      const fresh = !usedTints.includes(el.color);
+      const tc = tintCtxFor(el.color, W, H, fresh);
+      if (fresh) usedTints.push(el.color);
+      drawTarget = 'tint'; drawElement(tc, el);
+      drawTarget = 'ink';
+    }
+  }
   const src = artCtx.getImageData(0, 0, W * SS, H * SS).data;
 
   // average each dot's area, and note how much colour is in it (emoji are coloured)
@@ -865,7 +949,9 @@ function buildInk() {
       }
     }
   }
-  return { ink, W, H };
+  const tints = usedTints.map(k => ({ key: k, mask: layerMask(tintPool.get(k).canvas, W, H) }));
+  lastInk = { ink, W, H, tints: tints };
+  return lastInk;
 }
 
 function render() {
@@ -892,10 +978,21 @@ function render() {
   const rb = ribbon();
   const id = viewCtx.createImageData(W, H);
   const rgb = [parseInt(rb.hex.slice(1, 3), 16), parseInt(rb.hex.slice(3, 5), 16), parseInt(rb.hex.slice(5, 7), 16)];
+  // colours chosen for items show here; on paper they are bare tape
+  const tints = (lastInk && lastInk.tints) ? lastInk.tints : [];
+  const tintRGB = tints.map(t2 => {
+    const h = colourHex(t2.key);
+    return { mask: t2.mask, r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16) };
+  });
   for (let i = 0; i < W * H; i++) {
-    if (ink[i]) { id.data[i * 4] = 16; id.data[i * 4 + 1] = 16; id.data[i * 4 + 2] = 16; }
-    else { id.data[i * 4] = rgb[0]; id.data[i * 4 + 1] = rgb[1]; id.data[i * 4 + 2] = rgb[2]; }
-    id.data[i * 4 + 3] = 255;
+    let r = rgb[0], g = rgb[1], b = rgb[2];
+    if (ink[i]) { r = 16; g = 16; b = 16; }
+    else {
+      for (let k2 = 0; k2 < tintRGB.length; k2++) {
+        if (tintRGB[k2].mask[i]) { r = tintRGB[k2].r; g = tintRGB[k2].g; b = tintRGB[k2].b; break; }
+      }
+    }
+    id.data[i * 4] = r; id.data[i * 4 + 1] = g; id.data[i * 4 + 2] = b; id.data[i * 4 + 3] = 255;
   }
   const tmp = document.createElement('canvas');
   tmp.width = W; tmp.height = H;
@@ -1243,6 +1340,39 @@ function renderPanel() {
     };
     boxRow.appendChild(boxBtn);
     p.appendChild(boxRow);
+  }
+
+  // colour picker: burn black, or leave the marks bare so the tape shows through
+  const colRow = document.createElement('div');
+  colRow.className = 'rowline';
+  const colSel = document.createElement('select');
+  const oInk = document.createElement('option');
+  oInk.value = 'ink'; oInk.textContent = 'Black ink (prints)';
+  colSel.appendChild(oInk);
+  for (const rb2 of RIBBONS) {
+    const o = document.createElement('option');
+    o.value = rb2.key; o.textContent = rb2.name + ' (bare tape)';
+    if (el.color === rb2.key) o.selected = true;
+    colSel.appendChild(o);
+  }
+  if (!el.color || el.color === 'ink') colSel.value = 'ink';
+  colSel.addEventListener('change', () => {
+    el.color = colSel.value === 'ink' ? 'ink' : colSel.value;
+    render();
+    if (el.color !== 'ink') {
+      log('Text colour ' + colourLabel(el.color) + ': the head leaves those dots blank, so '
+          + 'the colour you see there is the tape roll. Load a ' + colourLabel(el.color) + ' roll for that look.');
+    }
+  });
+  colRow.appendChild(field('Text colour', colSel));
+  p.appendChild(colRow);
+
+  if (el.color && el.color !== 'ink') {
+    const note = document.createElement('p');
+    note.className = 'hint';
+    note.textContent = 'This item is drawn as a block of ink with the ' + colourLabel(el.color)
+      + ' left bare. On paper that bare area is the tape, so use a ' + colourLabel(el.color) + ' roll.';
+    p.appendChild(note);
   }
 
   const inkRow = document.createElement('div');
