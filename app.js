@@ -53,6 +53,33 @@ const EMOJI = [
 ];
 const TAPE_BYTES = { 12: 12, 15: 15 };    // print head width in bytes (96 / 120 dots)
 
+/* The printer burns black dots only; the colour comes from the tape roll itself.
+   Picking a ribbon here changes what the preview looks like and, on dark tape,
+   lifts the ink away so the letters show as the tape colour. */
+const RIBBONS = [
+  { key: 'white',     name: 'White',            hex: '#ffffff', dark: false },
+  { key: 'cream',     name: 'Cream',            hex: '#f4efe3', dark: false },
+  { key: 'kraft',     name: 'Kraft brown',      hex: '#d9b98a', dark: false },
+  { key: 'gold',      name: 'Gold',             hex: '#c8a231', dark: false },
+  { key: 'silver',    name: 'Silver',           hex: '#c2c6c9', dark: false },
+  { key: 'yellow',    name: 'Yellow',           hex: '#ffe14d', dark: false },
+  { key: 'orange',    name: 'Orange',           hex: '#ff9a3c', dark: false },
+  { key: 'pink',      name: 'Pink',             hex: '#ff9ec4', dark: false },
+  { key: 'peach',     name: 'Peach',            hex: '#ffc9a3', dark: false },
+  { key: 'lblue',     name: 'Light blue',       hex: '#9ed7f2', dark: false },
+  { key: 'lgreen',    name: 'Light green',      hex: '#bfe6c4', dark: false },
+  { key: 'red',       name: 'Red',              hex: '#e0323c', dark: true },
+  { key: 'darkred',   name: 'Dark red',         hex: '#8e1f2a', dark: true },
+  { key: 'navy',      name: 'Navy blue',        hex: '#1f3a93', dark: true },
+  { key: 'green',     name: 'Green',            hex: '#2f9e57', dark: true },
+  { key: 'purple',    name: 'Purple',           hex: '#6b3fa0', dark: true },
+  { key: 'black',     name: 'Black',            hex: '#101010', dark: true },
+];
+
+function ribbon() {
+  return RIBBONS.find(r => r.key === state.ribbon) || RIBBONS[0];
+}
+
 /* ---------------------------------------------------------------- state */
 const state = {
   tapeMm: 12,
@@ -61,7 +88,8 @@ const state = {
   density: 3,
   copies: 1,
   flip180: false,
-  bg: 0,                     // 0 = white label (black ink), 1 = black label (white ink)
+  ribbon: 'white',           // tape colour (preview + knock-out behaviour)
+  bg: 0,                     // 1 = flood the label with ink, letters knocked out
   serialStart: 1,
   serialStep: 1,
   batch: '',                 // one label per line, {item} is replaced by each line
@@ -749,14 +777,17 @@ function render() {
   viewCanvas.width = Math.max(1, Math.round(W * state.zoom));
   viewCanvas.height = Math.max(1, Math.round(H * state.zoom));
   viewCtx.imageSmoothingEnabled = false;
-  viewCtx.fillStyle = '#fff';
+  viewCtx.fillStyle = ribbon().hex;
   viewCtx.fillRect(0, 0, viewCanvas.width, viewCanvas.height);
 
   // draw the 1bpp result exactly as the printer will burn it
+  const rb = ribbon();
   const id = viewCtx.createImageData(W, H);
+  const rgb = [parseInt(rb.hex.slice(1, 3), 16), parseInt(rb.hex.slice(3, 5), 16), parseInt(rb.hex.slice(5, 7), 16)];
   for (let i = 0; i < W * H; i++) {
-    const v = ink[i] ? 0 : 255;
-    id.data[i * 4] = v; id.data[i * 4 + 1] = v; id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255;
+    if (ink[i]) { id.data[i * 4] = 16; id.data[i * 4 + 1] = 16; id.data[i * 4 + 2] = 16; }
+    else { id.data[i * 4] = rgb[0]; id.data[i * 4 + 1] = rgb[1]; id.data[i * 4 + 2] = rgb[2]; }
+    id.data[i * 4 + 3] = 255;
   }
   const tmp = document.createElement('canvas');
   tmp.width = W; tmp.height = H;
@@ -1049,9 +1080,10 @@ function renderPanel() {
   const inkRow = document.createElement('div');
   inkRow.className = 'rowline';
   const inkBtn = document.createElement('button');
-  inkBtn.className = 'tog wide' + (el.ink ? ' on' : '');
-  inkBtn.textContent = el.ink ? 'Colour: reversed' : 'Colour: normal';
-  inkBtn.title = 'Swap this item between dark-on-light and light-on-dark';
+  const knockedOut = ((state.bg ^ (el.ink ? 1 : 0)) === 1);
+  inkBtn.className = 'tog wide' + (knockedOut ? ' on' : '');
+  inkBtn.textContent = knockedOut ? 'Ink: knocked out (shows ribbon)' : 'Ink: black';
+  inkBtn.title = 'Black prints black ink. Knocked out prints nothing here, so the ribbon colour shows through.';
   inkBtn.onclick = () => { el.ink = el.ink ? 0 : 1; el._bmp = null; renderPanel(); render(); };
   inkRow.appendChild(inkBtn);
   p.appendChild(inkRow);
@@ -1252,7 +1284,7 @@ function saveLabel() {
   const all = JSON.parse(localStorage.getItem('a30_labels') || '{}');
   all[name] = {
     tapeMm: state.tapeMm, autoLength: state.autoLength, lengthMm: state.lengthMm,
-    density: state.density, flip180: state.flip180, bg: state.bg,
+    density: state.density, flip180: state.flip180, bg: state.bg, ribbon: state.ribbon,
     serialStart: state.serialStart, serialStep: state.serialStep, batch: state.batch,
     elements: state.elements,
   };
@@ -1271,6 +1303,7 @@ function loadLabel() {
   if (!l) { alert('No label called ' + name); return; }
   state.tapeMm = l.tapeMm; state.autoLength = l.autoLength; state.lengthMm = l.lengthMm;
   state.density = l.density; state.flip180 = !!l.flip180; state.bg = l.bg ? 1 : 0;
+  state.ribbon = l.ribbon || 'white';
   state.serialStart = l.serialStart == null ? 1 : l.serialStart;
   state.serialStep = l.serialStep == null ? 1 : l.serialStep;
   state.batch = l.batch || '';
@@ -1286,6 +1319,7 @@ function tplBase() {
   state.autoLength = true;
   state.batch = '';
   state.bg = 0;
+  state.ribbon = 'white';
   state.serialStart = 1; state.serialStep = 1;
 }
 
@@ -1409,7 +1443,8 @@ function wireInstall() {
 /* ---------------------------------------------------------------- wiring */
 function syncControls() {
   $('#tape').value = String(state.tapeMm);
-  if ($('#bgSel')) $('#bgSel').value = String(state.bg);
+  if ($('#ribbonSel')) $('#ribbonSel').value = state.ribbon;
+  if ($('#bgSel')) $('#bgSel').checked = !!state.bg;
   if ($('#serStart')) $('#serStart').value = String(state.serialStart);
   if ($('#serStep')) $('#serStep').value = String(state.serialStep);
   if ($('#batch') && document.activeElement !== $('#batch')) $('#batch').value = state.batch;
@@ -1505,7 +1540,21 @@ function boot() {
 
   $('#tape').onchange = (e) => { state.tapeMm = +e.target.value; renderPanel(); render(); };
 
-  $('#bgSel').onchange = (e) => { state.bg = +e.target.value; render(); };
+  const rsel = $('#ribbonSel');
+  if (rsel) {
+    for (const r of RIBBONS) {
+      const o = document.createElement('option');
+      o.value = r.key; o.textContent = r.name;
+      rsel.appendChild(o);
+    }
+    rsel.onchange = () => {
+      state.ribbon = rsel.value;
+      state.bg = ribbon().dark ? 1 : 0;      // dark tape: lift the ink so the ribbon shows
+      if ($('#bgSel')) $('#bgSel').checked = !!state.bg;
+      render();
+    };
+  }
+  $('#bgSel').onchange = (e) => { state.bg = e.target.checked ? 1 : 0; render(); };
   $('#serStart').onchange = (e) => { state.serialStart = Math.round(+e.target.value || 0); render(); };
   $('#serStep').onchange = (e) => { state.serialStep = Math.round(+e.target.value || 1); render(); };
   $('#batch').oninput = (e) => { state.batch = e.target.value; render(); };

@@ -1,5 +1,5 @@
 /* A30 Label - offline cache */
-const CACHE = 'a30-label-v8';
+const CACHE = 'a30-label-v9';
 const FILES = ['./', './index.html', './app.js', './wire.js', './qrcode.js', './fonts.css',
                './manifest.webmanifest', './icon-192.png', './icon-512.png',
                './fonts/caveat.woff2', './fonts/pacifico.woff2', './fonts/great-vibes.woff2',
