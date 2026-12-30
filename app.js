@@ -89,6 +89,7 @@ const state = {
   copies: 1,
   flip180: false,
   edge: 5,                   // 1..9 edge weight: 5 is faithful, higher is bolder
+  preview: 'smooth',         // 'smooth' looks like the printed label, 'dots' shows the burn pattern
   ribbon: 'white',           // tape colour (preview + knock-out behaviour)
   bg: 0,                     // 1 = flood the label with ink, letters knocked out
   serialStart: 1,
@@ -899,7 +900,16 @@ function render() {
   const tmp = document.createElement('canvas');
   tmp.width = W; tmp.height = H;
   tmp.getContext('2d').putImageData(id, 0, 0);
+  const showDots = state.preview === 'dots';
+  viewCtx.imageSmoothingEnabled = !showDots;
+  viewCtx.imageSmoothingQuality = 'high';
+  // a touch of blur that grows with the zoom, so dots read as ink on paper
+  if (!showDots && viewCtx.filter !== undefined) {
+    viewCtx.filter = 'blur(' + Math.min(1.4, Math.max(0.35, state.zoom * 0.22)).toFixed(2) + 'px)';
+  }
   viewCtx.drawImage(tmp, 0, 0, viewCanvas.width, viewCanvas.height);
+  viewCtx.filter = 'none';
+  viewCtx.imageSmoothingEnabled = false;
 
   // selection box
   const sel = selectedEl();
@@ -1502,7 +1512,7 @@ function saveLabel() {
   all[name] = {
     tapeMm: state.tapeMm, autoLength: state.autoLength, lengthMm: state.lengthMm,
     density: state.density, flip180: state.flip180, bg: state.bg, ribbon: state.ribbon,
-    edge: state.edge,
+    edge: state.edge, preview: state.preview,
     serialStart: state.serialStart, serialStep: state.serialStep, batch: state.batch,
     elements: state.elements,
   };
@@ -1523,6 +1533,7 @@ function loadLabel() {
   state.density = l.density; state.flip180 = !!l.flip180; state.bg = l.bg ? 1 : 0;
   state.ribbon = l.ribbon || 'white';
   state.edge = l.edge == null ? 5 : clamp(l.edge, 1, 9);
+  state.preview = l.preview === 'dots' ? 'dots' : 'smooth';
   state.serialStart = l.serialStart == null ? 1 : l.serialStart;
   state.serialStep = l.serialStep == null ? 1 : l.serialStep;
   state.batch = l.batch || '';
@@ -1664,6 +1675,10 @@ function syncControls() {
   $('#tape').value = String(state.tapeMm);
   if ($('#ribbonSel')) $('#ribbonSel').value = state.ribbon;
   if ($('#edge')) $('#edge').value = String(state.edge);
+  if ($('#prevMode')) {
+    $('#prevMode').textContent = state.preview === 'dots' ? 'Preview: dots' : 'Preview: smooth';
+    $('#prevMode').classList.toggle('on', state.preview !== 'dots');
+  }
   if ($('#bgSel')) $('#bgSel').checked = !!state.bg;
   if ($('#serStart')) $('#serStart').value = String(state.serialStart);
   if ($('#serStep')) $('#serStep').value = String(state.serialStep);
@@ -1775,6 +1790,13 @@ function boot() {
     };
   }
   $('#bgSel').onchange = (e) => { state.bg = e.target.checked ? 1 : 0; render(); };
+  if ($('#prevMode')) {
+    $('#prevMode').onclick = () => {
+      state.preview = state.preview === 'dots' ? 'smooth' : 'dots';
+      syncControls();
+      render();
+    };
+  }
   if ($('#edge')) {
     const syncEdge = () => { if ($('#edgeVal')) $('#edgeVal').textContent = String(state.edge); };
     $('#edge').oninput = (e) => { state.edge = clamp(Math.round(+e.target.value), 1, 9); syncEdge(); render(); };
