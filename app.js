@@ -19,6 +19,30 @@ const FONTS = [
   { key: 'anton',      label: 'Anton (tall caps)',     css: '"Anton"' },
   { key: 'bebas',      label: 'Bebas Neue (caps)',     css: '"Bebas Neue"' },
   { key: 'playfair',   label: 'Playfair (serif)',      css: '"Playfair Display"' },
+  { key: 'oswald', label: 'Oswald (tall sans)', css: '"Oswald"' },
+  { key: 'montserrat', label: 'Montserrat (clean sans)', css: '"Montserrat"' },
+  { key: 'poppins', label: 'Poppins (round sans)', css: '"Poppins"' },
+  { key: 'robotoslab', label: 'Roboto Slab (serif)', css: '"Roboto Slab"' },
+  { key: 'lora', label: 'Lora (book serif)', css: '"Lora"' },
+  { key: 'quicksand', label: 'Quicksand (soft round)', css: '"Quicksand"' },
+  { key: 'fredoka', label: 'Fredoka (chunky round)', css: '"Fredoka"' },
+  { key: 'patrickhand', label: 'Patrick Hand (neat hand)', css: '"Patrick Hand"' },
+  { key: 'marker', label: 'Permanent Marker (marker)', css: '"Permanent Marker"' },
+  { key: 'alfaslab', label: 'Alfa Slab One (heavy slab)', css: '"Alfa Slab One"' },
+  { key: 'archivo', label: 'Archivo Black (heavy sans)', css: '"Archivo Black"' },
+  { key: 'bungee', label: 'Bungee (signage)', css: '"Bungee"' },
+  { key: 'staatliches', label: 'Staatliches (poster caps)', css: '"Staatliches"' },
+  { key: 'cinzel', label: 'Cinzel (engraved caps)', css: '"Cinzel"' },
+  { key: 'cormorant', label: 'Cormorant (fine serif)', css: '"Cormorant Garamond"' },
+  { key: 'spacemono', label: 'Space Mono (techy)', css: '"Space Mono"' },
+  { key: 'jetbrains', label: 'JetBrains Mono (code)', css: '"JetBrains Mono"' },
+  { key: 'pressstart', label: 'Press Start 2P (arcade)', css: '"Press Start 2P"' },
+  { key: 'typewriter', label: 'Special Elite (typewriter)', css: '"Special Elite"' },
+  { key: 'amatic', label: 'Amatic SC (thin hand)', css: '"Amatic SC"' },
+  { key: 'allura', label: 'Allura (wedding script)', css: '"Allura"' },
+  { key: 'italianno', label: 'Italianno (fine script)', css: '"Italianno"' },
+  { key: 'berkshire', label: 'Berkshire Swash (label script)', css: '"Berkshire Swash"' },
+  { key: 'chewy', label: 'Chewy (playful)', css: '"Chewy"' },
 ];
 
 function fontCss(key) {
@@ -314,6 +338,64 @@ function addBarcode() {
     x: nextX(), y: 10, w: 0, h: Math.round(H * 0.6), mod: 2, rot: 0,
   });
   select(state.elements[state.elements.length - 1].id);
+}
+
+/* ---------------------------------------------------------------- icons */
+/* Tabler Icons (MIT, see LICENSE-tabler-icons.txt) - the set is a separate file
+   so it is only fetched when the icon picker is opened. */
+let iconsLoading = null;
+function loadIcons() {
+  if (window.ICONS) return Promise.resolve(window.ICONS);
+  if (iconsLoading) return iconsLoading;
+  iconsLoading = new Promise((resolve, reject) => {
+    const s2 = document.createElement('script');
+    s2.src = 'icons.js';
+    s2.onload = () => resolve(window.ICONS || []);
+    s2.onerror = () => { iconsLoading = null; reject(new Error('the icon set could not be loaded')); };
+    document.head.appendChild(s2);
+  });
+  return iconsLoading;
+}
+
+let ICON_MAP = null;
+let ICON_ORDER = [];
+function iconIndex() {
+  if (ICON_MAP) return ICON_MAP;
+  ICON_MAP = {};
+  for (const ic of (window.ICONS || [])) ICON_MAP[ic.k] = ic;
+  return ICON_MAP;
+}
+
+/* draw one icon on a canvas at the size the printer will use */
+function iconCanvas(key, px, weight) {
+  const ic = iconIndex()[key];
+  if (!ic) return null;
+  const side = Math.max(8, Math.round(px));
+  const c = document.createElement('canvas');
+  c.width = side; c.height = side;
+  const g = c.getContext('2d');
+  g.strokeStyle = '#000'; g.fillStyle = '#000';
+  g.lineWidth = weight || 2;
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  g.scale(side / 24, side / 24);
+  g.stroke(new Path2D(ic.p));
+  return c;
+}
+
+function addIcon(key, displaySize) {
+  const ic = iconIndex()[key];
+  if (!ic) return;
+  pushUndo();
+  const H = tapeDots();
+  const side = displaySize || Math.round(H * 0.75);
+  const c = iconCanvas(key, side * 3, 2);
+  const el = {
+    id: newId(), type: 'img', src: c.toDataURL('image/png'), icon: key,
+    x: nextX(), y: Math.round((H - side) / 2), w: side, h: side,
+    mode: 'logo', cutoff: 128, rot: 0,
+  };
+  state.elements.push(el);
+  select(el.id);
 }
 
 /* ---------------------------------------------------------------- pictures */
@@ -2268,6 +2350,82 @@ function boot() {
                            line: addLine, frame: addFrame,
                            img: () => $('#imgFile').click() })[btn.dataset.add]();
   }
+  // icon picker: search the free Tabler set
+  const iconBox = $('#iconBox');
+  if (iconBox) {
+    let shown = 0;
+    const grid = $('#iconGrid'), search = $('#iconSearch'), catSel = $('#iconCat');
+    const more = $('#iconMore'), count = $('#iconCount');
+    const POPULAR = ['home', 'phone', 'star', 'heart', 'coffee', 'check', 'x', 'arrow-right',
+      'mail', 'user', 'settings', 'trash', 'calendar', 'clock', 'camera', 'shopping-cart',
+      'gift', 'tag', 'scissors', 'truck', 'wifi', 'printer', 'barcode', 'qrcode', 'bell',
+      'bookmark', 'map-pin', 'search', 'pencil', 'note', 'box', 'package', 'tools', 'cup',
+      'music', 'sun', 'cloud', 'tree', 'dog', 'cat', 'car', 'bike', 'plane', 'key',
+      'lock', 'bulb', 'battery-full', 'plug', 'wash', 'temperature', 'snowflake', 'fire'];
+    const rank = (ic) => {
+      const i = POPULAR.indexOf(ic.k);
+      if (i >= 0) return i;
+      if (ic.c === 'System') return 900;
+      if (ic.c === 'Development' || ic.c === 'Database') return 800;
+      return 100;
+    };
+    ICON_ORDER = (window.ICONS || []).slice().sort((x2, y2) => rank(x2) - rank(y2) || x2.k.localeCompare(y2.k));
+    const match = () => {
+      if (!ICON_ORDER.length && (window.ICONS || []).length) {
+        ICON_ORDER = (window.ICONS || []).slice().sort((x2, y2) => rank(x2) - rank(y2) || x2.k.localeCompare(y2.k));
+      }
+      const q = (search && search.value ? search.value : '').trim().toLowerCase();
+      const cat = catSel ? catSel.value : '';
+      const src = ICON_ORDER.length ? ICON_ORDER : (window.ICONS || []);
+      if (cat === '__popular') return POPULAR.filter(k2 => src.some(ic => ic.k === k2)).map(k2 => src.find(ic => ic.k === k2));
+      return src.filter(ic =>
+        (!cat || ic.c === cat) && (!q || ic.k.indexOf(q) >= 0 || ic.c.toLowerCase().indexOf(q) >= 0));
+    };
+    const drawPage = (reset) => {
+      if (!grid) return;
+      if (reset) { grid.innerHTML = ''; shown = 0; }
+      const list = match();
+      const page = list.slice(shown, shown + 60);
+      for (const ic of page) {
+        const b2 = document.createElement('button');
+        b2.className = 'icBtn';
+        b2.title = ic.k;
+        b2.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" '
+          + 'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="' + ic.p + '"></path></svg>';
+        b2.onclick = () => { addIcon(ic.k); log('Icon added: ' + ic.k); };
+        grid.appendChild(b2);
+      }
+      shown += page.length;
+      if (count) count.textContent = list.length
+        ? ('showing ' + Math.min(shown, list.length) + ' of ' + list.length + ' icons')
+        : 'no icons match that search';
+      if (more) more.hidden = shown >= list.length;
+    };
+    const start = () => {
+      loadIcons().then((list) => {
+        if (catSel && !catSel.options.length) {
+          const cats = Array.from(new Set(list.map(ic => ic.c).filter(Boolean))).sort();
+          const all = document.createElement('option');
+          all.value = ''; all.textContent = 'all categories';
+          catSel.appendChild(all);
+          const pop = document.createElement('option');
+          pop.value = '__popular'; pop.textContent = 'most useful';
+          catSel.appendChild(pop);
+          for (const c of cats) {
+            const o = document.createElement('option');
+            o.value = c; o.textContent = c;
+            catSel.appendChild(o);
+          }
+        }
+        drawPage(true);
+      }).catch((err) => { log('Icons: ' + err.message); });
+    };
+    iconBox.addEventListener('toggle', () => { if (iconBox.open) start(); });
+    if (search) search.oninput = () => { if (window.ICONS) drawPage(true); };
+    if (catSel) catSel.onchange = () => { if (window.ICONS) drawPage(true); };
+    if (more) more.onclick = () => drawPage(false);
+  }
+
   $('#batchFile').onchange = (e) => {
     const f = e.target.files && e.target.files[0];
     if (!f) return;

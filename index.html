@@ -27,6 +27,10 @@
   .zoombar { display:flex; gap:8px; align-items:center; }
   .zoombar button { padding:7px 12px; }
   .zoombar .pill { margin-left:0; }
+  .iconGrid { display:flex; flex-wrap:wrap; gap:6px; max-height:340px; overflow-y:auto; }
+  .icBtn { width:46px; height:46px; display:flex; align-items:center; justify-content:center;
+           background:#16222c; border:1px solid var(--line); border-radius:10px; color:#dfe9f2; padding:0; }
+  .icBtn:active { background:#22374a; }
   #stage { overflow-x:auto; overflow-y:hidden; background:#0b1218; border:1px solid var(--line); border-radius:12px; padding:10px; }
   #view { display:block; image-rendering:auto; background:#fff; border-radius:4px; touch-action:none; }
   .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
@@ -144,6 +148,22 @@
   <div id="progressWrap"><div id="progress"></div></div>
   <p class="hint">To use it like an app: Chrome menu (three dots) &gt; Add to Home screen. It then
      opens full screen from your home screen and works with no signal.</p>
+
+  <details id="iconBox">
+    <summary>Icons - 5,000+ free line icons</summary>
+    <p class="hint">Free line icons from the Tabler set (MIT licence). Search by name, pick a
+       category, tap an icon and it drops onto the label as a picture you can move, size
+       and colour like any other.</p>
+    <div class="bar">
+      <label>Search <input type="search" id="iconSearch" placeholder="coffee, arrow, home"></label>
+      <label>Category <select id="iconCat"></select></label>
+    </div>
+    <div id="iconGrid" class="iconGrid"></div>
+    <div class="bar">
+      <button id="iconMore" hidden>Show more</button>
+      <span id="iconCount" class="hint"></span>
+    </div>
+  </details>
 
   <details>
     <summary>Batch list, numbers and dates</summary>
