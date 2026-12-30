@@ -312,6 +312,63 @@ function repeatGap(el) {
   return Math.max(0, Math.round(g));
 }
 
+/* Real ink box of one line, relative to the draw point at the baseline.
+   Cached by font+text; lets text fill the tape exactly instead of guessing. */
+const INK_CACHE = new Map();
+function inkBounds(text, fontStr) {
+  const key = fontStr + '\u0000' + text;
+  if (INK_CACHE.has(key)) return INK_CACHE.get(key);
+  const W = 1400, H = 700, BX = 200, BY = 450;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.font = fontStr; g.textBaseline = 'alphabetic'; g.fillStyle = '#000';
+  g.fillText(text, BX, BY);
+  const d = g.getImageData(0, 0, W, H).data;
+  let top = H, bot = -1, left = W, right = -1;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (d[(y * W + x) * 4 + 3] > 128) {
+        if (y < top) top = y;
+        if (y > bot) bot = y;
+        if (x < left) left = x;
+        if (x > right) right = x;
+      }
+    }
+  }
+  const out = bot < 0 ? null : { top: top - BY, bottom: bot - BY, left: left - BX, right: right - BX };
+  if (INK_CACHE.size > 400) INK_CACHE.clear();
+  INK_CACHE.set(key, out);
+  return out;
+}
+
+/* Largest ink height of the lines at the element's current font. */
+function inkHeightOf(ctx, el, lines) {
+  ctx.font = fontFor(el);
+  let h = 0;
+  for (const l of lines) {
+    const b = inkBounds(l || ' ', ctx.font);
+    if (b) h = Math.max(h, b.bottom - b.top);
+  }
+  return h;
+}
+
+/* Font size that makes the tallest line fill targetH dots of tape. */
+function fitSizeFor(ctx, el, targetH) {
+  const lines = String(el.text || ' ').split('\n');
+  const per = targetH / Math.max(1, lines.length);
+  const saved = el.size;
+  el.size = 100;
+  const ref = inkHeightOf(ctx, el, lines);
+  if (!ref) { el.size = saved; return saved; }
+  let size = clamp(Math.round(100 * per / ref), 6, 400);
+  el.size = size;
+  const got = inkHeightOf(ctx, el, lines);
+  if (got > 0 && got !== per) size = clamp(Math.round(size * per / got), 6, 400);
+  el.size = saved;
+  return size;
+}
+
 /* How many copies fit from el.x to `limit`, and the gap that spreads them edge to edge. */
 function repeatLayout(el, sw, limit) {
   const g = Math.max(1, repeatGap(el));
@@ -329,13 +386,21 @@ function repeatCount(el, sw, limit) { return repeatLayout(el, sw, limit).n; }
 
 function measure(ctx, el) {
   if (el.type === 'text') {
+    const fitPad = el.pad == null ? 3 : el.pad;
+    if (el.fitHeight) {                            // auto size to the tape width
+      el.size = fitSizeFor(ctx, el, Math.max(8, tapeDots() - 2 * fitPad));
+    }
     ctx.font = fontFor(el);
     const lines = String(el.text || '').split('\n');
     let w = 0;
     for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
     const sw = Math.ceil(w);
     el._sw = sw;
-    if (el.repeatFill) {                           // length comes from the Length box
+    if (el.stretch) {                              // stretch to the Length box
+      const limit = Math.round(state.lengthMm * DOTS_PER_MM);
+      el.w = Math.max(sw, limit - el.x);
+      el._n = 1; el._gap = 0;
+    } else if (el.repeatFill) {                    // length comes from the Length box
       const limit = Math.round(state.lengthMm * DOTS_PER_MM);
       const lay = repeatLayout(el, sw, limit);
       el.w = lay.avail;
@@ -345,7 +410,11 @@ function measure(ctx, el) {
       el.w = lay.n > 1 ? lay.n * sw + (lay.n - 1) * lay.gap : sw;
       el._n = lay.n; el._gap = lay.gap;
     }
-    el.h = Math.ceil(lines.length * el.size * 1.18);
+    if (el.fitHeight) {
+      el.h = Math.ceil(lines.length * (tapeDots() - 2 * fitPad) / Math.max(1, lines.length));
+    } else {
+      el.h = Math.ceil(lines.length * el.size * 1.18);
+    }
   } else if (el.type === 'qr') {
     el.w = el.size; el.h = el.size;
   } else if (el.type === 'bar') {
@@ -369,7 +438,56 @@ function drawElement(ctx, el) {
     ctx.font = fontFor(el);
     ctx.textBaseline = 'top';
     const lines = String(el.text || '').split('\n');
-    const lh = el.size * 1.18;
+    let lh = el.size * 1.18;
+
+    if (el.fitHeight) {                            // ink exactly fills the ribbon
+      const pad = el.pad == null ? 3 : el.pad;
+      const per = (tapeDots() - 2 * pad) / Math.max(1, lines.length);
+      lh = per;
+      ctx.textBaseline = 'alphabetic';
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i] || ' ';
+        const b = inkBounds(line, ctx.font) || { top: 0, bottom: el.size, left: 0, right: el.size };
+        const inkTop = y0 + pad + i * per;
+        let lx = x0;
+        if (!el.stretch) {
+          if (el.align === 'center') lx = x0 + (el.w - ctx.measureText(line).width) / 2;
+          else if (el.align === 'right') lx = x0 + (el.w - ctx.measureText(line).width);
+        }
+        if (el.stretch) {
+          const inks = lines.map(l => inkBounds(l || ' ', ctx.font) || { left: 0, right: el.size });
+          const inkW = Math.max(1, ...inks.map(b2 => b2.right - b2.left));
+          const sx = el.w / inkW;
+          ctx.save();
+          ctx.translate(x0 - b.left * sx, inkTop - b.top);
+          ctx.scale(sx, 1);
+          ctx.fillText(line, 0, 0);
+          ctx.restore();
+        } else {
+          ctx.fillText(line, Math.round(lx), Math.round(inkTop - b.top));
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (el.stretch && (el._sw || 0) > 0) {         // stretch sideways to the Length box
+      const bounds = lines.map(l => inkBounds(l || ' ', ctx.font) || { top: 0, left: 0, right: el.size });
+      const inkW = Math.max(1, ...bounds.map(b => b.right - b.left));
+      const sx = el.w / inkW;
+      ctx.textBaseline = 'alphabetic';
+      for (let i = 0; i < lines.length; i++) {
+        const b = bounds[i];
+        ctx.save();
+        ctx.translate(x0 - b.left * sx, y0 + i * lh - b.top);
+        ctx.scale(sx, 1);
+        ctx.fillText(lines[i] || ' ', 0, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+      return;
+    }
+
     if (el.repeatFill || (el.repeat || 1) > 1) {
       const sw = el._sw || el.w;
       const g = el._gap == null ? repeatGap(el) : el._gap;
@@ -382,6 +500,7 @@ function drawElement(ctx, el) {
       ctx.restore();
       return;
     }
+
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       let lx = x0;
@@ -574,6 +693,39 @@ function renderPanel() {
     }
     p.appendChild(toggles);
 
+    const fitWrap = document.createElement('div');
+    fitWrap.className = 'rowline';
+    const mkTog = (label, on, title, fn) => {
+      const b2 = document.createElement('button');
+      b2.type = 'button';
+      b2.className = 'tog wide' + (on ? ' on' : '');
+      b2.textContent = label;
+      b2.title = title;
+      b2.onclick = fn;
+      return b2;
+    };
+    fitWrap.appendChild(mkTog('Fill ribbon height', !!el.fitHeight,
+      'Grow the letters so they fill the full tape width',
+      () => {
+        el.fitHeight = !el.fitHeight;
+        if (el.fitHeight) { render(); el.y = Math.round((tapeDots() - el.h) / 2); }
+        renderPanel(); render();
+      }));
+    fitWrap.appendChild(mkTog('Stretch to length', !!el.stretch,
+      'Stretch the letters sideways to fill the whole Length',
+      () => {
+        el.stretch = !el.stretch;
+        if (el.stretch) {
+          el.repeatFill = false; el.repeat = 1;
+          state.autoLength = false;
+          const need = Math.ceil((el.x + (el._sw || el.w)) / DOTS_PER_MM) + 4;
+          if (state.lengthMm < need) state.lengthMm = need;
+          syncControls();
+        }
+        renderPanel(); render();
+      }));
+    p.appendChild(fitWrap);
+
     const repWrap = document.createElement('div');
     repWrap.className = 'rowline';
     const repLbl = document.createElement('span');
@@ -587,6 +739,7 @@ function renderPanel() {
     repNum.addEventListener('change', () => {
       el.repeat = clamp(Math.round(+repNum.value || 1), 1, 50);
       el.repeatFill = false;
+      if (el.repeat > 1) el.stretch = false;
       render();
     });
     const fillLbl = document.createElement('label');
@@ -596,6 +749,7 @@ function renderPanel() {
     fillLbl.onclick = () => {
       el.repeatFill = !el.repeatFill;
       if (el.repeatFill) {
+        el.stretch = false;
         state.autoLength = false;                       // length comes from the box
         const need = Math.ceil((el.x + (el._sw || el.w)) / DOTS_PER_MM) + 4;
         if (state.lengthMm < need) state.lengthMm = need;
