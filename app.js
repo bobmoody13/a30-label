@@ -511,8 +511,13 @@ function repeatCount(el, sw, limit) { return repeatLayout(el, sw, limit).n; }
 function measure(ctx, el) {
   if (el.type === 'text') {
     const fitPad = el.pad == null ? 3 : el.pad;
-    if (el.fitHeight) {                            // auto size to the tape width
-      el.size = fitSizeFor(ctx, el, Math.max(8, tapeDots() - 2 * fitPad));
+    if (el.boxMode) {                              // the user owns the box: type fills its height
+      el.w = Math.max(8, Math.round(el.w || 40));
+      el.h = Math.max(6, Math.round(el.h || tapeDots() - 2 * fitPad));
+    }
+    const boxH = el.boxMode ? Math.max(6, el.h - 2 * fitPad) : Math.max(8, tapeDots() - 2 * fitPad);
+    if (el.fitHeight || el.boxMode) {              // auto size so the type fills the height
+      el.size = fitSizeFor(ctx, el, boxH);
     }
     ctx.font = fontFor(el);
     applySpacing(ctx, el);
@@ -521,6 +526,21 @@ function measure(ctx, el) {
     for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
     const sw = Math.ceil(w);
     el._sw = sw;
+    if (el.boxMode) {                              // the box is the user's, so keep it
+      el._n = 1; el._gap = 0;
+      if (!el.stretch) {                           // shrink the type until it fits the box width
+        const availW = Math.max(8, el.w - 2 * fitPad);
+        for (let guard = 0; guard < 14 && el._sw > availW && el.size > 6; guard++) {
+          el.size = Math.max(6, Math.round(el.size * availW / el._sw * 0.98));
+          ctx.font = fontFor(el);
+          applySpacing(ctx, el);
+          let w2 = 0;
+          for (const l of lines) w2 = Math.max(w2, ctx.measureText(l).width);
+          el._sw = Math.ceil(w2);
+        }
+      }
+      return;
+    }
     if (el.stretch) {                              // stretch to the Length box
       const limit = Math.round(state.lengthMm * DOTS_PER_MM);
       el.w = Math.max(sw, limit - el.x);
@@ -605,9 +625,10 @@ function drawElement(ctx, el) {
       return;
     }
 
-    if (el.fitHeight) {                    // ink exactly fills the ribbon
+    if (el.fitHeight || el.boxMode) {      // ink fills the ribbon, or the box the user set
       const pad = el.pad == null ? 3 : el.pad;
-      const per = (tapeDots() - 2 * pad) / Math.max(1, lines.length);
+      const availH = (el.boxMode ? el.h : tapeDots()) - 2 * pad;
+      const per = availH / Math.max(1, lines.length);
       lh = per;
       ctx.textBaseline = 'alphabetic';
       const inks = lines.map(l => inkBounds(l || ' ', ctx.font) || { top: 0, left: 0, right: el.size });
@@ -806,6 +827,22 @@ function render() {
     viewCtx.rotate((sel.rot || 0) * Math.PI / 180);
     viewCtx.strokeRect(-sel.w * state.zoom / 2 - 2, -sel.h * state.zoom / 2 - 2,
                         sel.w * state.zoom + 4, sel.h * state.zoom + 4);
+    viewCtx.restore();
+
+    // drag handles on the corners
+    const pts = handlePoints(sel);
+    viewCtx.save();
+    viewCtx.fillStyle = '#2b8cff';
+    viewCtx.strokeStyle = '#fff';
+    viewCtx.lineWidth = 1.5;
+    const hs = Math.max(4, 5) ;
+    for (const k of ['nw', 'ne', 'sw', 'se']) {
+      const px = pts[k].x * state.zoom, py = pts[k].y * state.zoom;
+      viewCtx.beginPath();
+      viewCtx.rect(px - hs, py - hs, hs * 2, hs * 2);
+      viewCtx.fill();
+      viewCtx.stroke();
+    }
     viewCtx.restore();
   }
   $('#lenRead').textContent = `${(W / DOTS_PER_MM).toFixed(0)} mm long, ${state.tapeMm} mm tape, ${headBytes()} bytes x ${(W / DOTS_PER_MM * DOTS_PER_MM)} rows`;
@@ -1077,6 +1114,41 @@ function renderPanel() {
     }
   }
 
+  // free placement: exact position sliders
+  const posWrap = document.createElement('div');
+  posWrap.className = 'rowline';
+  const xr = document.createElement('input');
+  xr.type = 'range'; xr.min = 0; xr.max = Math.max(300, state.lengthMm * DOTS_PER_MM); xr.step = 1;
+  xr.value = el.x;
+  xr.addEventListener('input', () => { el.x = Math.round(+xr.value); render(); });
+  posWrap.appendChild(field('Across (' + Math.round(el.x) + ')', xr));
+  const yr = document.createElement('input');
+  yr.type = 'range'; yr.min = -(el.h - 8); yr.max = Math.max(0, tapeDots() - 8); yr.step = 1;
+  yr.value = el.y;
+  yr.addEventListener('input', () => { el.y = Math.round(+yr.value); render(); });
+  posWrap.appendChild(field('Down (' + Math.round(el.y) + ')', yr));
+  p.appendChild(posWrap);
+
+  if (el.type === 'text') {
+    const boxRow = document.createElement('div');
+    boxRow.className = 'rowline';
+    const boxBtn = document.createElement('button');
+    boxBtn.className = 'tog wide' + (el.boxMode ? ' on' : '');
+    boxBtn.textContent = el.boxMode ? 'Own box: drag the corners' : 'Own box: off (type sizes itself)';
+    boxBtn.title = 'Turn this on and the box stays where you put it; the type grows or shrinks to fit inside';
+    boxBtn.onclick = () => {
+      el.boxMode = !el.boxMode;
+      if (el.boxMode) {
+        el.fitHeight = true;
+        el.w = Math.max(8, Math.round(el._sw || el.w || 80));
+        el.h = Math.max(6, Math.round(tapeDots() - 2 * (el.pad == null ? 3 : el.pad)));
+      }
+      renderPanel(); render();
+    };
+    boxRow.appendChild(boxBtn);
+    p.appendChild(boxRow);
+  }
+
   const inkRow = document.createElement('div');
   inkRow.className = 'rowline';
   const inkBtn = document.createElement('button');
@@ -1117,14 +1189,46 @@ function canvasPoint(ev) {
   return { x, y };
 }
 
+/* corners of the selection box, in label dots */
+function handlePoints(el) {
+  const cx = el.x + el.w / 2, cy = el.y + el.h / 2;
+  const a = (el.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+  const out = {};
+  for (const [name, sx, sy] of [['nw', -1, -1], ['ne', 1, -1], ['sw', -1, 1], ['se', 1, 1]]) {
+    const ox = sx * el.w / 2, oy = sy * el.h / 2;
+    out[name] = { x: cx + ox * ca - oy * sa, y: cy + ox * sa + oy * ca };
+  }
+  return out;
+}
+
+const HANDLE_R = 9;    // how close the finger has to be, in label dots
+
+function capturePointer(ev) {
+  try { viewCanvas.setPointerCapture(ev.pointerId); } catch (e) { /* synthetic or stale pointer */ }
+}
+
 function onDown(ev) {
   const { x, y } = canvasPoint(ev);
+  const sel = selectedEl();
+  if (sel) {
+    const pts = handlePoints(sel);
+    for (const name of ['se', 'sw', 'ne', 'nw']) {
+      const p = pts[name];
+      if (Math.abs(x - p.x) <= HANDLE_R && Math.abs(y - p.y) <= HANDLE_R) {
+        drag = { el: sel, mode: 'resize', corner: name,
+                 x0: x, y0: y, w0: sel.w, h0: sel.h, size0: sel.size,
+                 boxed: !!sel.boxMode, left0: sel.x, top0: sel.y };
+        capturePointer(ev);
+        return;
+      }
+    }
+  }
   const list = [...state.elements].reverse();
   const hitEl = list.find(e => hit(e, x, y));
   if (hitEl) {
     select(hitEl.id);
-    drag = { el: hitEl, dx: x - hitEl.x, dy: y - hitEl.y };
-    viewCanvas.setPointerCapture(ev.pointerId);
+    drag = { el: hitEl, mode: 'move', dx: x - hitEl.x, dy: y - hitEl.y };
+    capturePointer(ev);
   } else {
     state.selected = null; renderPanel(); render();
   }
@@ -1133,13 +1237,40 @@ function onDown(ev) {
 function onMove(ev) {
   if (!drag) return;
   const { x, y } = canvasPoint(ev);
+  const el = drag.el;
   const H = tapeDots();
-  drag.el.x = Math.max(0, Math.round(x - drag.dx));
-  drag.el.y = clamp(Math.round(y - drag.dy), 0, Math.max(0, H - drag.el.h));
+
+  if (drag.mode === 'resize') {
+    const sx = (drag.corner === 'ne' || drag.corner === 'se') ? 1 : -1;
+    const sy = (drag.corner === 'sw' || drag.corner === 'se') ? 1 : -1;
+    const newW = Math.max(8, drag.w0 + sx * (x - drag.x0));
+    const newH = Math.max(6, drag.h0 + sy * (y - drag.y0));
+    if (el.type === 'text' && !drag.boxed && !el.fitHeight && !el.stretch) {
+      // plain text scales instead of stretching its box
+      const k = Math.min(newW / Math.max(1, drag.w0), newH / Math.max(1, drag.h0));
+      el.size = clamp(Math.round(drag.size0 * k), 6, 400);
+    } else if (el.type === 'img') {
+      const k = Math.min(newW / Math.max(1, drag.w0), newH / Math.max(1, drag.h0));
+      el.w = Math.max(4, Math.round(drag.w0 * k));
+      el.h = Math.max(4, Math.round(drag.h0 * k));
+    } else {
+      el.boxMode = true;
+      el.w = Math.round(newW);
+      el.h = Math.round(newH);
+      if (sx < 0) el.x = Math.round(drag.left0 + drag.w0 - el.w);
+      if (sy < 0) el.y = Math.round(drag.top0 + drag.h0 - el.h);
+    }
+    render();
+    return;
+  }
+
+  // move: the whole tape is free, the label just has to stay reachable
+  el.x = Math.max(0, Math.round(x - drag.dx));
+  el.y = clamp(Math.round(y - drag.dy), -(el.h - 8), H - 8);
   render();
 }
 
-function onUp() { drag = null; }
+function onUp() { if (drag) { drag = null; renderPanel(); } }
 
 /* ---------------------------------------------------------------- bluetooth */
 let ble = null;   // { device, server, writeChar, notifyChar, pending }
