@@ -14,7 +14,7 @@ const FONTS = [
   { key: 'greatvibes', label: 'Great Vibes (fancy)',   css: '"Great Vibes"' },
   { key: 'dancing',    label: 'Dancing Script',        css: '"Dancing Script"' },
   { key: 'satisfy',    label: 'Satisfy',               css: '"Satisfy"' },
-  { key: 'lobster',    label: 'Lobster',               css: '"Lobster"' },
+  { key: 'pinyon',     label: 'Pinyon Script (ornate)', css: '"Pinyon Script"' },
   { key: 'righteous',  label: 'Righteous',             css: '"Righteous"' },
   { key: 'anton',      label: 'Anton (tall caps)',     css: '"Anton"' },
   { key: 'bebas',      label: 'Bebas Neue (caps)',     css: '"Bebas Neue"' },
@@ -35,10 +35,22 @@ function ensureFont(key) {
   }
 }
 
-const EMOJI = ['\u{1F600}','\u{1F60A}','\u{1F60D}','\u{1F618}','\u{1F602}','\u{1F60E}','\u{1F970}','\u{1F929}',
-  '\u2764\uFE0F','\u2B50','\u2728','\u{1F525}','\u{1F389}','\u{1F381}','\u{1F382}','\u2615','\u{1F355}',
-  '\u{1F34E}','\u{1F96B}','\u{1F36A}','\u{1F9FA}','\u{1F4E6}','\u{1F3F7}\uFE0F','\u2705','\u26A0\uFE0F',
-  '\u{1F4A7}','\u{1F33F}','\u{1F338}','\u{1F41E}','\u{1F43E}','\u{1F431}','\u{1F436}','\u{1F697}']
+const EMOJI = [
+  // party
+  '\u{1F942}','\u{1F37E}','\u{1F389}','\u{1F38A}','\u{1F388}','\u{1F382}','\u{1F381}','\u{1F386}','\u{1F387}',
+  '\u2728','\u2B50','\u{1F320}','\u{1F308}','\u{1F38E}','\u2764\uFE0F','\u{1F3B5}','\u{1F3B6}','\u{1F3B8}',
+  '\u{1F973}','\u{1F929}','\u{1F970}','\u{1F60D}','\u{1F60E}','\u{1F601}','\u{1F602}','\u{1F609}','\u{1F618}',
+  '\u{1F60A}','\u{1F600}','\u{1F44D}','\u{1F44F}','\u{1F64C}','\u{1F4AF}','\u2705','\u2764',
+  // celebrations and gifts
+  '\u{1F56F}\uFE0F','\u{1F9E1}','\u{1F496}','\u{1F49B}','\u{1F49A}','\u{1F499}','\u{1F49C}','\u{1F4A5}','\u{1F4AB}',
+  '\u{1F451}','\u{1F478}','\u{1F3C6}','\u{1F947}','\u{1F3AF}','\u{1F3AD}','\u{1F3AA}','\u{1F3A0}','\u{1F3A1}',
+  // food and drink
+  '\u{1F355}','\u{1F96B}','\u{1F382}','\u{1F9C1}','\u2615','\u{1F375}','\u{1F377}','\u{1F37A}','\u{1F36A}',
+  '\u{1F34E}','\u{1F353}','\u{1F9FA}','\u{1F4E6}',
+  // home, garden and every day
+  '\u{1F3F7}\uFE0F','\u{1F4CC}','\u{1F4E7}','\u{1F4DE}','\u{1F512}','\u26A0\uFE0F','\u{1F6AB}','\u{1F527}',
+  '\u{1F33F}','\u{1F338}','\u{1F33B}','\u{1F340}','\u{1F41E}','\u{1F431}','\u{1F436}','\u{1F697}','\u{1F4A7}'
+];
 const TAPE_BYTES = { 12: 12, 15: 15 };    // print head width in bytes (96 / 120 dots)
 
 /* ---------------------------------------------------------------- state */
@@ -294,13 +306,45 @@ function fontFor(el) {
 }
 
 /* Measure every element and update its w/h so hit tests and auto length work. */
+/* horizontal gap between repeated copies of the same text */
+function repeatGap(el) {
+  const g = el.gap == null ? Math.round(el.size * 0.35) : el.gap;
+  return Math.max(0, Math.round(g));
+}
+
+/* How many copies fit from el.x to `limit`, and the gap that spreads them edge to edge. */
+function repeatLayout(el, sw, limit) {
+  const g = Math.max(1, repeatGap(el));
+  if (el.repeatFill) {
+    const avail = Math.max(sw, (limit == null ? el.x + sw : limit) - el.x);
+    let n = Math.max(1, Math.floor((avail + g) / (sw + g)));
+    let gap = n > 1 ? (avail - n * sw) / (n - 1) : 0;
+    while (n > 1 && gap < 0) { n--; gap = (avail - n * sw) / (n - 1); }
+    return { n: clamp(n, 1, 200), gap: Math.max(0, gap || 0), avail: avail };
+  }
+  return { n: clamp(Math.round(el.repeat || 1), 1, 200), gap: repeatGap(el), avail: null };
+}
+
+function repeatCount(el, sw, limit) { return repeatLayout(el, sw, limit).n; }
+
 function measure(ctx, el) {
   if (el.type === 'text') {
     ctx.font = fontFor(el);
     const lines = String(el.text || '').split('\n');
     let w = 0;
     for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
-    el.w = Math.ceil(w);
+    const sw = Math.ceil(w);
+    el._sw = sw;
+    if (el.repeatFill) {                           // length comes from the Length box
+      const limit = Math.round(state.lengthMm * DOTS_PER_MM);
+      const lay = repeatLayout(el, sw, limit);
+      el.w = lay.avail;
+      el._n = lay.n; el._gap = lay.gap;
+    } else {
+      const lay = repeatLayout(el, sw, null);
+      el.w = lay.n > 1 ? lay.n * sw + (lay.n - 1) * lay.gap : sw;
+      el._n = lay.n; el._gap = lay.gap;
+    }
     el.h = Math.ceil(lines.length * el.size * 1.18);
   } else if (el.type === 'qr') {
     el.w = el.size; el.h = el.size;
@@ -326,6 +370,18 @@ function drawElement(ctx, el) {
     ctx.textBaseline = 'top';
     const lines = String(el.text || '').split('\n');
     const lh = el.size * 1.18;
+    if (el.repeatFill || (el.repeat || 1) > 1) {
+      const sw = el._sw || el.w;
+      const g = el._gap == null ? repeatGap(el) : el._gap;
+      const n = el._n || repeatCount(el, sw, ctx.canvas ? ctx.canvas.width : el.x + sw);
+      for (let k = 0; k < n; k++) {
+        for (let i = 0; i < lines.length; i++) {
+          ctx.fillText(lines[i], Math.round(x0 + k * (sw + g)), Math.round(y0 + i * lh));
+        }
+      }
+      ctx.restore();
+      return;
+    }
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       let lx = x0;
@@ -517,6 +573,38 @@ function renderPanel() {
       toggles.appendChild(ab);
     }
     p.appendChild(toggles);
+
+    const repWrap = document.createElement('div');
+    repWrap.className = 'rowline';
+    const repLbl = document.createElement('span');
+    repLbl.textContent = 'Repeat';
+    repLbl.className = 'lbl';
+    const repNum = document.createElement('input');
+    repNum.type = 'number'; repNum.min = 1; repNum.max = 50;
+    repNum.value = Math.max(1, Math.round(el.repeat || 1));
+    repNum.style.width = '64px';
+    repNum.disabled = !!el.repeatFill;
+    repNum.addEventListener('change', () => {
+      el.repeat = clamp(Math.round(+repNum.value || 1), 1, 50);
+      el.repeatFill = false;
+      render();
+    });
+    const fillLbl = document.createElement('label');
+    fillLbl.className = 'tog wide' + (el.repeatFill ? ' on' : '');
+    fillLbl.textContent = 'Fill length';
+    fillLbl.title = 'Repeat this text until it fills the whole label length';
+    fillLbl.onclick = () => {
+      el.repeatFill = !el.repeatFill;
+      if (el.repeatFill) {
+        state.autoLength = false;                       // length comes from the box
+        const need = Math.ceil((el.x + (el._sw || el.w)) / DOTS_PER_MM) + 4;
+        if (state.lengthMm < need) state.lengthMm = need;
+        syncControls();
+      }
+      renderPanel(); render();
+    };
+    repWrap.appendChild(repLbl); repWrap.appendChild(repNum); repWrap.appendChild(fillLbl);
+    p.appendChild(repWrap);
 
     const emoWrap = document.createElement('div');
     emoWrap.className = 'rowline emoji';
@@ -862,6 +950,11 @@ function wireInstall() {
 /* ---------------------------------------------------------------- wiring */
 function syncControls() {
   $('#tape').value = String(state.tapeMm);
+  const fontAll = $('#fontAll');
+  if (fontAll) {
+    const sel = state.elements.find(e => e.id === state.selected && e.type === 'text');
+    fontAll.value = sel ? (sel.font || 'mono') : (fontAll.value || 'mono');
+  }
   $('#len').value = state.lengthMm;
   $('#len').disabled = state.autoLength;
   $('#autolen').checked = state.autoLength;
@@ -910,6 +1003,23 @@ function boot() {
   $('#zoomIn').onclick = () => zoomStep(1);
   $('#zoomFit').onclick = () => setZoom('fit');
   $('#zoomLabel').onclick = () => setZoom('fit');
+  const fontAll = $('#fontAll');
+  if (fontAll) {
+    for (const f of FONTS) {
+      const o = document.createElement('option');
+      o.value = f.key; o.textContent = f.label;
+      fontAll.appendChild(o);
+    }
+    fontAll.onchange = () => {
+      const sel = state.elements.find(e => e.id === state.selected && e.type === 'text');
+      const targets = sel ? [sel] : state.elements.filter(e => e.type === 'text');
+      for (const el of targets) { el.font = fontAll.value; el._bmp = null; }
+      ensureFont(fontAll.value);
+      renderPanel(); render();
+      log('Font set to ' + fontAll.value + ' on ' + targets.length + ' text block(s)');
+    };
+  }
+
   $('#tape').onchange = (e) => { state.tapeMm = +e.target.value; renderPanel(); render(); };
   $('#len').oninput = (e) => { state.lengthMm = clamp(+e.target.value || 10, 10, 300); render(); };
   $('#autolen').onchange = (e) => { state.autoLength = e.target.checked; $('#len').disabled = state.autoLength; render(); };

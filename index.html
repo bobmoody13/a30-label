@@ -44,6 +44,8 @@
   .rowline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--dim); }
   .tog { width:40px; padding:8px 0; text-align:center; }
   .tog.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .tog.wide { width:auto; padding:8px 11px; }
+  .lbl { color:var(--dim); }
   .emoji { gap:4px; max-height:104px; overflow-y:auto; }
   .emo { width:36px; padding:5px 0; font-size:18px; line-height:1; }
   .hint { margin:0; color:var(--dim); font-size:13px; }
@@ -79,6 +81,7 @@
         <option value="15">15 mm</option>
       </select>
     </label>
+    <label>Font <select id="fontAll"></select></label>
     <label><input type="checkbox" id="autolen" checked> Auto length</label>
     <label>Length <input type="number" id="len" min="10" max="300" value="40"> mm</label>
     <label>Density
