@@ -254,21 +254,40 @@ function labelDots() {
 }
 
 /* ---------------------------------------------------------------- undo */
+/* History is unlimited: it keeps going back as far as the session has gone.
+   Snapshots hold plain copies of the item settings and share the picture data
+   instead of copying it, so a step costs a few hundred bytes, not a few hundred
+   kilobytes, and a thousand steps stay cheap. */
 let undoStack = [], redoStack = [];
 
+const ELEMENT_RUNTIME = { _img: 1, _bmp: 1, _bmpKey: 1, _imgReady: 1, _sw: 1, _gap: 1, _n: 1 };
+
+function copyElement(e2) {
+  const c = {};
+  for (const k in e2) {
+    if (ELEMENT_RUNTIME[k]) continue;
+    const v = e2[k];
+    c[k] = (v && typeof v === 'object') ? JSON.parse(JSON.stringify(v)) : v;
+  }
+  return c;
+}
+
 function snapshotState() {
-  return JSON.stringify({
-    elements: state.elements.map(e2 => { const c = Object.assign({}, e2); delete c._bmp; return c; }),
+  return {
+    elements: state.elements.map(copyElement),
     lengthMm: state.lengthMm, autoLength: state.autoLength,
     ribbon: state.ribbon, printColour: state.printColour, bg: state.bg,
     selected: state.selected,
-  });
+  };
 }
 
-function applySnapshot(s2) {
-  let d;
-  try { d = JSON.parse(s2); } catch (e) { return; }
-  state.elements = d.elements || [];
+function sameSnapshot(a2, b2) {
+  try { return JSON.stringify(a2) === JSON.stringify(b2); } catch (e) { return false; }
+}
+
+function applySnapshot(d) {
+  if (!d) return;
+  state.elements = (d.elements || []).map(copyElement);
   state.lengthMm = d.lengthMm == null ? state.lengthMm : d.lengthMm;
   state.autoLength = !!d.autoLength;
   state.ribbon = d.ribbon || state.ribbon;
@@ -276,25 +295,52 @@ function applySnapshot(s2) {
   state.bg = d.bg ? 1 : 0;
   state.selected = state.elements.some(e2 => e2.id === (d.selected || state.selected))
     ? (d.selected || state.selected) : null;
-  syncControls(); renderPanel(); render();
+  syncControls(); renderPanel(); render(); updateHistoryButtons();
 }
 
 function pushUndo() {
   undoStack.push(snapshotState());
-  if (undoStack.length > 80) undoStack.shift();
   redoStack.length = 0;
+  updateHistoryButtons();
+}
+
+/* record a step that has already happened, skipping no-op clicks */
+function recordStep(before) {
+  if (!before) return;
+  if (sameSnapshot(before, snapshotState())) return;
+  undoStack.push(before);
+  redoStack.length = 0;
+  updateHistoryButtons();
 }
 
 function undo() {
-  if (!undoStack.length) { log('Nothing to undo.'); return; }
+  if (!undoStack.length) { log('Nothing left to undo.'); return; }
   redoStack.push(snapshotState());
   applySnapshot(undoStack.pop());
+  updateHistoryButtons();
+  log('Undo. ' + undoStack.length + ' step' + (undoStack.length === 1 ? '' : 's') + ' still back.');
 }
 
 function redo() {
   if (!redoStack.length) { log('Nothing to redo.'); return; }
   undoStack.push(snapshotState());
   applySnapshot(redoStack.pop());
+  updateHistoryButtons();
+}
+
+/* how far back you can still go, shown on the buttons */
+function updateHistoryButtons() {
+  const u = $('#btnUndo'), r2 = $('#btnRedo');
+  if (u) {
+    u.textContent = undoStack.length ? 'Undo (' + undoStack.length + ')' : 'Undo';
+    u.title = undoStack.length
+      ? 'Step back one change. ' + undoStack.length + ' step' + (undoStack.length === 1 ? '' : 's') + ' in history.'
+      : 'Nothing to undo yet.';
+  }
+  if (r2) {
+    r2.textContent = redoStack.length ? 'Redo (' + redoStack.length + ')' : 'Redo';
+    r2.title = redoStack.length ? 'Step forward again.' : 'Nothing to redo.';
+  }
 }
 
 /* ---------------------------------------------------------------- elements */
@@ -1883,11 +1929,7 @@ function onMove(ev) {
 function onUp() {
   if (!drag) return;
   drag = null;
-  if (dragBefore && snapshotState() !== dragBefore) {
-    undoStack.push(dragBefore);
-    if (undoStack.length > 80) undoStack.shift();
-    redoStack.length = 0;
-  }
+  recordStep(dragBefore);
   dragBefore = null;
   renderPanel();
 }
@@ -2534,6 +2576,7 @@ function boot() {
   }
   if ($('#btnUndo')) $('#btnUndo').onclick = () => undo();
   if ($('#btnRedo')) $('#btnRedo').onclick = () => redo();
+  updateHistoryButtons();
   document.addEventListener('keydown', (ev) => {
     if (!(ev.ctrlKey || ev.metaKey)) return;
     const k = ev.key.toLowerCase();
